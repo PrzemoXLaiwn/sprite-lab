@@ -1,10 +1,10 @@
 {
   "name": "witch",
   "pixelArt": true,
-  "pixelScale": 2,
+  "pixelScale": 1,
   "frameSize": [
-    63,
-    118
+    66,
+    122
   ],
   "loop": {
     "frames": 124,
@@ -25,78 +25,84 @@
   "legs": {
     "facing": "right",
     "facingSign": 1,
-    "stanceDelta": -0.3,
-    "samples": 13,
+    "facingSignals": {
+      "silhouette": 0,
+      "snout": 1,
+      "lowTailRight": 3,
+      "lowTailLeft": 0
+    },
+    "stanceDelta": -7.56,
+    "samples": 10,
     "matchesFacing": true,
     "reversed": false
   },
   "shifts": [
     [
       0,
-      -1
+      0
+    ],
+    [
+      0,
+      0
+    ],
+    [
+      -1,
+      -4
+    ],
+    [
+      0,
+      -2
     ],
     [
       0,
       2
     ],
     [
-      -1,
-      -5
+      0,
+      2
     ],
     [
       0,
-      -1
+      2
     ],
     [
       0,
-      1
-    ],
-    [
-      0,
-      1
-    ],
-    [
-      0,
-      3
-    ],
-    [
-      0,
-      -1
+      0
     ]
   ],
   "qaRule": "rim pixels: 0 greenish, <=4 lighter than the inward pixel",
   "qaBefore": [
     [
       0,
-      0
+      72
     ],
     [
       0,
-      0
+      53
     ],
     [
       0,
-      0
+      47
     ],
     [
       0,
-      0
+      53
     ],
     [
       0,
-      0
+      49
     ],
     [
       0,
-      0
+      42
     ],
     [
       0,
-      0
+      56
     ],
     [
       0,
-      0
+      61
     ]
   ],
   "qaAfter": [

@@ -490,7 +490,8 @@ def measure_pose(alpha: np.ndarray) -> tuple[float, float, float, float, float, 
     def side(sel: np.ndarray) -> tuple[float, float]:
         if int(sel.sum()) < 3:
             return torso, float(y1)
-        return float(np.median(fxs[sel])), float(np.median(fys[sel]))
+        # fys is relative to the feet crop; the ground lock needs image y.
+        return float(np.median(fxs[sel])), float(np.median(fys[sel]) + f0)
 
     left_x, left_y = side(left)
     right_x, right_y = side(right)
@@ -516,37 +517,154 @@ def facing_sign(alpha: np.ndarray) -> int:
     return 1 if gap_right <= gap_left else -1
 
 
-def leg_direction(alphas: list[np.ndarray]) -> dict:
-    """While a foot is down, it should slide opposite the way the body faces."""
-    poses = [measure_pose(a) for a in alphas]
-    votes = [facing_sign(a) for a in alphas if content_box(a)]
-    if not votes or all(v == 0 for v in votes):
-        return {"facing": "unclear", "facingSign": 0, "stanceDelta": 0, "samples": 0, "matchesFacing": None}
-    nonzero = [v for v in votes if v]
-    facing = 1 if sum(nonzero) >= 0 else -1
-    deltas = []
-    for side in (0, 1):
-        xs = []
-        ys = []
-        for p in poses:
-            if not p:
-                continue
-            xs.append(p[2 + side] - p[0])
-            ys.append(p[4 + side])
-        if len(xs) < 6:
+def _erode_mask(alpha: np.ndarray, times: int = 3) -> np.ndarray:
+    """Drop a thin sword or broom so it cannot be read as a tail."""
+    er = alpha > 0
+    struct = ndimage.generate_binary_structure(2, 1)
+    for _ in range(times):
+        nxt = ndimage.binary_erosion(er, structure=struct)
+        if int(nxt.sum()) < 40:
+            break
+        er = nxt
+    return er
+
+
+def _snout_sign(alpha: np.ndarray) -> int:
+    """Which way the upper body sticks out from the torso. A muzzle beats a rump."""
+    box = content_box(alpha)
+    if box is None:
+        return 0
+    x0, y0, x1, y1 = box
+    span = max(1, y1 - y0)
+    t0, t1 = y0 + int(span * 0.32), y0 + int(span * 0.62)
+    txs = np.where(alpha[t0:t1 + 1] > 0)[1]
+    if len(txs) == 0:
+        return 0
+    torso = float(txs.mean())
+    s0, s1 = y0 + int(span * 0.22), y0 + int(span * 0.40)
+    cols = np.where((alpha[s0:s1 + 1] > 0).any(axis=0))[0]
+    if len(cols) == 0:
+        return 0
+    right = float(cols[-1]) - torso
+    left = torso - float(cols[0])
+    if abs(right - left) < 6:
+        return 0
+    return 1 if right > left else -1
+
+
+def _low_tip(alpha: np.ndarray) -> int:
+    """+1 when only the right tip hangs in the lower half (a tail), -1 for the left."""
+    box = content_box(alpha)
+    if box is None:
+        return 0
+    x0, y0, x1, y1 = box
+    span = max(1.0, float(y1 - y0))
+
+    def yrel(x: int) -> float:
+        col = np.where(alpha[:, x] > 0)[0]
+        if len(col) == 0:
+            return 0.5
+        return (float(np.median(col)) - y0) / span
+
+    left, right = yrel(x0), yrel(x1)
+    if right > 0.55 and left <= 0.55:
+        return 1
+    if left > 0.55 and right <= 0.55:
+        return -1
+    return 0
+
+
+def _majority(votes: list[int]) -> int:
+    nz = [v for v in votes if v]
+    if len(nz) < max(3, len(votes) // 4):
+        return 0
+    return 1 if sum(nz) > 0 else -1
+
+
+def resolve_facing(alphas: list[np.ndarray]) -> tuple[int, dict]:
+    """Face direction. A low tail must not outvote the head, and a thin weapon is eroded first."""
+    sil: list[int] = []
+    snout: list[int] = []
+    low_right = 0
+    low_left = 0
+    for alpha in alphas:
+        if content_box(alpha) is None:
             continue
-        planted = np.array(ys) >= np.percentile(ys, 55)
-        for i in range(1, len(xs)):
-            if planted[i] and planted[i - 1]:
-                deltas.append(xs[i] - xs[i - 1])
-    total = float(np.sum(deltas)) if deltas else 0.0
-    correct = (facing > 0 and total < 0) or (facing < 0 and total > 0)
+        eroded = np.where(_erode_mask(alpha), np.uint8(255), np.uint8(0))
+        sil.append(facing_sign(eroded))
+        snout.append(_snout_sign(alpha))
+        tip = _low_tip(alpha)
+        low_right += int(tip == 1)
+        low_left += int(tip == -1)
+    sil_s = _majority(sil)
+    sn_s = _majority(snout)
+    n = max(1, len(sil))
+    # The side that only sticks out down low is a tail. It stretches the bbox the wrong way.
+    if low_right > n * 0.4 and sil_s < 0:
+        sil_s = 0
+    if low_left > n * 0.4 and sil_s > 0:
+        sil_s = 0
+    facing = sil_s if sil_s != 0 else sn_s
+    return facing, {
+        "silhouette": sil_s,
+        "snout": sn_s,
+        "lowTailRight": low_right,
+        "lowTailLeft": low_left,
+    }
+
+
+def _slide(values: list[float | None]) -> tuple[float, int]:
+    """Sum of the small steps. A new foot landing is a jump and is not stance."""
+    vals = [v for v in values if v is not None]
+    if len(vals) < 6:
+        return 0.0, 0
+    deltas = np.diff(np.array(vals, np.float32))
+    span = float(np.ptp(vals)) or 1.0
+    thresh = max(8.0, 0.22 * span)
+    slides = deltas[np.abs(deltas) < thresh]
+    if len(slides) < 3:
+        return 0.0, 0
+    return float(slides.sum()), int(len(slides))
+
+
+def _leading_contact(alpha: np.ndarray, facing: int) -> float | None:
+    ys, xs = np.where(alpha > 0)
+    if len(xs) < 8:
+        return None
+    y0, y1 = int(ys.min()), int(ys.max())
+    x0, x1 = int(xs.min()), int(xs.max())
+    span = max(1, y1 - y0)
+    t0, t1 = y0 + int(span * 0.34), y0 + int(span * 0.68)
+    txs = np.where(alpha[t0:t1 + 1] > 0)[1]
+    torso = float(txs.mean()) if len(txs) else (x0 + x1) / 2.0
+    ground = alpha[max(0, y1 - 2):y1 + 1] > 0
+    cols = np.where(ground.any(axis=0))[0]
+    cols = cols[(cols >= x0) & (cols <= x1)]
+    if len(cols) < 2:
+        return None
+    tip = float(cols[-1] if facing >= 0 else cols[0])
+    return tip - torso
+
+
+def leg_direction(alphas: list[np.ndarray]) -> dict:
+    """During stance the planted foot travels backward, opposite the facing direction."""
+    usable = [a for a in alphas if content_box(a) is not None]
+    facing, signals = resolve_facing(usable)
+    lead = [_leading_contact(a, facing if facing != 0 else 1) for a in alphas]
+    total, samples = _slide(lead)
+    if facing == 0 or samples < 4:
+        matches = None
+    else:
+        # Facing right: the front contact must creep left. Facing left: it must creep right.
+        matches = (facing > 0 and total < 0) or (facing < 0 and total > 0)
+    name = "unclear" if facing == 0 else ("right" if facing > 0 else "left")
     return {
-        "facing": "right" if facing > 0 else "left",
+        "facing": name,
         "facingSign": facing,
+        "facingSignals": signals,
         "stanceDelta": round(total, 2),
-        "samples": len(deltas),
-        "matchesFacing": bool(correct) if len(deltas) >= 4 else None,
+        "samples": samples,
+        "matchesFacing": matches,
     }
 
 
@@ -568,31 +686,17 @@ def pose_list(alphas: list[np.ndarray]) -> list:
 
 
 def even_phase(idxs: list[int], alphas: list[np.ndarray]) -> list[int]:
-    """Eight frames spread across one cycle of the foot separation."""
+    """Eight frames at equal time steps across one cycle.
+
+    Matching foot-separation bins without walking forward in time collapses the
+    pick onto the first half of the clip, so the loop skips a whole stride.
+    A steady in-place walk is even in time.
+    """
     if len(idxs) <= 8:
-        return idxs
-    seps = []
-    for i in idxs:
-        p = measure_pose(alphas[i])
-        seps.append(0.0 if not p else p[3] - p[2])
-    seps_a = np.array(seps, np.float32)
-    if float(seps_a.std()) < 1.5:
-        picks = [idxs[int(round(k * (len(idxs) - 1) / 7))] for k in range(8)]
-    else:
-        # Walk the signal and take a sample each time it crosses the next phase bin.
-        lo, hi = float(seps_a.min()), float(seps_a.max())
-        targets = [lo + (hi - lo) * k / 7 for k in range(8)]
-        used = set()
-        picks = []
-        for target in targets:
-            order = np.argsort(np.abs(seps_a - target))
-            for j in order:
-                if int(j) not in used:
-                    used.add(int(j))
-                    picks.append(idxs[int(j)])
-                    break
-        order_in_cycle = {frame: n for n, frame in enumerate(idxs)}
-        picks = sorted(set(picks), key=lambda frame: order_in_cycle[frame])
+        return list(idxs)
+    # alphas is accepted so a later phase walk can use the same call.
+    del alphas
+    picks = [idxs[int(round(k * (len(idxs) - 1) / 7))] for k in range(8)]
     uniq = []
     for p in picks:
         if p not in uniq:
@@ -632,16 +736,18 @@ def process(name: str, video: Path, source: Path, out: Path, no_reverse: bool = 
     dense = [cycle[int(round(k * (len(cycle) - 1) / 23))] for k in range(24)]
     direction = leg_direction([alphas[i] for i in dense])
     reversed_order = direction.get("matchesFacing") is False and not no_reverse
-    if no_reverse:
-        direction = {**direction, "reversed": False, "override": "kept original order"}
     if reversed_order:
         dense = [dense[0]] + dense[:0:-1]
-        direction = {**direction, "reversed": True, "matchesFacing": True}
+        # Measure the order we will actually play. Do not assume the flip worked.
+        direction = leg_direction([alphas[i] for i in dense])
+        direction = {**direction, "reversed": True}
+    elif no_reverse:
+        direction = {**direction, "reversed": False, "override": "kept original order"}
     else:
         direction = {**direction, "reversed": False}
-    picked = [dense[int(round(k * (len(dense) - 1) / 7))] for k in range(8)]
+    picked = even_phase(dense, alphas)
     if len(picked) < 8:
-        picked = (base_idxs[:1] + base_idxs[:0:-1]) if reversed_order else base_idxs
+        picked = [dense[int(round(k * (len(dense) - 1) / 7))] for k in range(8)]
     print(f"[{name}] loop cut={cut} reversed={reversed_order} facing={direction.get('facing')} delta={direction.get('stanceDelta')} frames={picked}", flush=True)
 
     keyed = []
@@ -689,15 +795,17 @@ def process(name: str, video: Path, source: Path, out: Path, no_reverse: bool = 
             arr = np.array(im)
             rgb = nearest(arr[:, :, :3], palette)
             alpha = hard_alpha(arr[:, :, 3])
-            rgba = clean_rim(np.dstack([rgb, alpha]), passes=4)
+            pre = np.dstack([rgb, alpha])
         else:
             sharp = im.filter(ImageFilter.UnsharpMask(radius=1.2, percent=140, threshold=2))
             rgb = np.array(sharp)
             alpha = hard_alpha(np.array(im)[:, :, 3])
-            rgba = clean_rim(np.dstack([rgb, alpha]), passes=6)
-        before = qa_rim(rgba[:, :, :3], rgba[:, :, 3])
+            pre = np.dstack([rgb, alpha])
+        before = qa_rim(pre[:, :, :3], pre[:, :, 3])
+        rgba = clean_rim(pre, passes=4 if pixel else 6)
         # One more peel if any green remains, or more than 4 light rim pixels.
-        if before[0] > 0 or before[1] > 4:
+        mid = qa_rim(rgba[:, :, :3], rgba[:, :, 3])
+        if mid[0] > 0 or mid[1] > 4:
             rgba = clean_rim(rgba, passes=4)
         after = qa_rim(rgba[:, :, :3], rgba[:, :, 3])
         qa_before.append(list(before))
