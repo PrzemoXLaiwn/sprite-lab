@@ -53,8 +53,8 @@ import {
   scaleModeFor,
   type ScaleMode,
 } from "@/lib/image/animation-qa";
-import { walkRowFrozen, walkRowScore } from "@/lib/image/walk-check";
-import { cutoutFromWhite, dropDuplicateView, dropLightExtra, lockUpperBody, torsoDeviation, torsoWithinLimit } from "@/lib/image/walk-lock";
+import { hasHorizontalSeam, quadrupedGaitAlternates, walkRowFrozen, walkRowScore } from "@/lib/image/walk-check";
+import { contentBox, cutoutFromWhite, dropDuplicateView, dropLightExtra, isSameProfile, matchCharacterHeight } from "@/lib/image/walk-lock";
 import { canSpend } from "@/lib/billing/ledger";
 import {
   AnimationTimeBudgetError,
@@ -186,11 +186,15 @@ export async function makeAnimation(input: MakeAnimationInput): Promise<MakeAnim
   }
   const baseFps = option.frames >= 9 ? 12 : option.frames >= 6 ? 10 : 8;
 
-  // Walks and runs where the legs barely move (measured: a quarter of 4-frame
-  // walks in Oct 2026): one redraw with every stride pose spelled out
+  // Walks and runs where the legs barely move, or a quadruped cycle that
+  // doesn't alternate diagonals: one redraw with the stride spelled out.
+  // A horizontal seam (the rejected torso paste) is refused the same way.
   let stiffWalk = false;
   const walkView = isWalkMotion(input.motion) ? walkViewFor(input.prompt) : null;
-  if (walkView && keys.length >= 3 && framesMeasurable(keys) && walkRowFrozen(keys, walkView)) {
+  const walkUnusable = () => walkRowFrozen(keys, walkView!)
+    || (quadruped && walkView === "side" && !quadrupedGaitAlternates(keys))
+    || keys.some(hasHorizontalSeam);
+  if (walkView && keys.length >= 3 && framesMeasurable(keys) && walkUnusable()) {
     stiffWalk = true;
     if (canStartOptionalPass(deadline, option.size) && canSpend(passPrice(option.size))) {
       try {
@@ -215,39 +219,27 @@ export async function makeAnimation(input: MakeAnimationInput): Promise<MakeAnim
         if (posesAcceptable(found, option.frames, scale)) {
           const k = median(keys.map((f) => f.height)) / median(found.map((f) => f.height));
           const redrawn = await Promise.all(found.map((f) => scaleFrame(f, k, input.pixel)));
-          if (walkRowScore(redrawn) > walkRowScore(keys)) keys = redrawn;
+          const usable = (frames: Frame[]) => !walkRowFrozen(frames, walkView)
+            && !(quadruped && walkView === "side" && !quadrupedGaitAlternates(frames))
+            && !frames.some(hasHorizontalSeam);
+          if (usable(redrawn) || walkRowScore(redrawn) > walkRowScore(keys)) keys = redrawn;
         }
       } catch (err) {
         console.warn("[Animate] Stride redraw failed:", err instanceof Error ? err.message : err);
       }
-      stiffWalk = walkRowFrozen(keys, walkView);
+      stiffWalk = walkUnusable();
     }
-    // A walk that still doesn't step is not a delivered animation.
-    if (stiffWalk) throw new AnimationQualityError("walk cycle did not move");
-  }
-
-  // The body is pasted from the reference. A torso that is too different
-  // would leave the legs attached to the wrong shape, so that sheet is refunded.
-  let lockedWalk: Frame[] | null = null;
-  if (walkView && framesMeasurable(keys)) {
-    const refBody = await cutoutFromWhite(input.reference);
-    if (refBody) {
-      const misshapen = () => keys.some((k) => !torsoWithinLimit(torsoDeviation(refBody, k)));
-      if (misshapen()) {
-        console.warn("[Animate] Walk torso does not match the reference");
-        throw new AnimationQualityError("walk body changed shape");
-      }
-      lockedWalk = await lockUpperBody(refBody, keys, input.pixel);
+    // A walk that still doesn't step, or still has a seam, is not delivered.
+    if (stiffWalk) {
+      const seam = keys.some(hasHorizontalSeam);
+      throw new AnimationQualityError(seam ? "walk had a seam across the body" : "walk cycle did not move");
     }
   }
 
-  const posed = lockedWalk ?? await poseFrames(keys, input.pixel, scale);
-  const sizeOpts = lockedWalk
-    ? { keepPixels: true as const, minFrameHeight: input.sourceHeight }
-    : deliverySize(input.sourceHeight);
+  const posed = await poseFrames(keys, input.pixel, scale);
+  const sizeOpts = deliverySize(input.sourceHeight);
 
-  // In-betweens would redraw the torso we just locked to the reference.
-  if (!input.smooth || lockedWalk) {
+  if (!input.smooth) {
     const anim = await assembleAnimation(posed, { pixel: input.pixel, ...sizeOpts, fps: baseFps, anchor });
     return { anim, plan, prompt, cost, smoothed: false, stiffWalk };
   }
@@ -314,7 +306,7 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
   // the original drawing. The model only draws the other three. A 4-across
   // sheet kept coming back as 5 figures (preview 15:00 UTC, request
   // 7wt6x-1796050818260-b8edc6b7abc7) and both retries repeated the count.
-  const facing = referenceFacing(input.prompt);
+  const facing = referenceFacing(input.prompt, aspect);
   const otherViews = CARDINAL_VIEWS.filter((v) => v !== facing);
   const refCutout = r.kind === "views" && r.directions === 4 ? await cutoutFromWhite(input.reference) : null;
   const basePrompt = refCutout
@@ -326,10 +318,14 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
   const sheetRows = refCutout ? 1 : r.rows;
   // Walk sets: the model draws front, right and back; left is the mirrored right row
   const expected = refCutout ? otherViews.length : r.kind === "walk" ? r.cols * r.rows : r.frames;
+  const frontSlot = otherViews.indexOf("front");
   const acceptable = (frames: Frame[]) => {
     if (r.kind !== "views") return framesLookRight(frames, expected);
     if (!viewsLookRight(frames, expected, aspect)) return false;
-    return !(framesMeasurable(frames) && multiSubjectIndexes(frames).length > 0);
+    if (framesMeasurable(frames) && multiSubjectIndexes(frames).length > 0) return false;
+    // The front cell must not be a second copy of the side-view reference.
+    if (refCutout && frontSlot >= 0 && frames[frontSlot] && isSameProfile(refCutout, frames[frontSlot])) return false;
+    return true;
   };
   let cost = 0;
   let views: Frame[] = [];
@@ -394,7 +390,8 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
     const ordered: Frame[] = [];
     let generated = 0;
     for (const view of CARDINAL_VIEWS) ordered.push(view === facing ? refCutout : kept[generated++]);
-    views = ordered;
+    const refH = contentBox(refCutout)?.h;
+    views = await matchCharacterHeight(ordered, input.pixel, refH);
   } else if (r.kind === "views") {
     views = await normalizeViewHeights(views, input.pixel);
     if (framesMeasurable(views)) views = await normalizeFrameScale(views, input.pixel);
@@ -412,7 +409,7 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
   // a side view and a front view don't overlap)
   const anim = await assembleAnimation(views, {
     pixel: input.pixel,
-    ...(refCutout ? { keepPixels: true, minFrameHeight: input.sourceHeight } : deliverySize(input.sourceHeight)),
+    ...deliverySize(input.sourceHeight),
     fps: r.kind === "walk" ? 6 : 2,
     anchor: "ground",
     alignBodies: false,

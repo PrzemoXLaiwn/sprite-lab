@@ -140,11 +140,17 @@ export const DIRECTION_KEYS: Record<4 | 8, string[]> = {
 export const CARDINAL_VIEWS = ["front", "right", "back", "left"] as const;
 export type CardinalView = (typeof CARDINAL_VIEWS)[number];
 
-/** Which way the uploaded sprite already faces, so that view is not redrawn. */
-export function referenceFacing(prompt: string): CardinalView {
+/**
+ * Which way the uploaded sprite already faces, so that view is not redrawn.
+ * A wide silhouette is a side profile even when the prompt never says so —
+ * a side-view cat was being filed as "front" and the real profile landed in
+ * the front slot.
+ */
+export function referenceFacing(prompt: string, contentAspect = 0): CardinalView {
   if (/\bfacing left\b|\bleft side\b|\bside view facing left\b/i.test(prompt)) return "left";
   if (/\b(back view|from behind|facing away)\b/i.test(prompt)) return "back";
   if (/\b(side[- ]?view|profile|facing right)\b/i.test(prompt)) return "right";
+  if (contentAspect >= 1.12) return "right";
   return "front";
 }
 
@@ -166,6 +172,9 @@ export function buildOtherViewsPrompt(opts: { pixel: boolean; subject: string; v
     `Using the reference image, draw exactly ${n} standing views of this same ${style} character (${opts.subject.slice(0, 180)}).`,
     "Each view is the character standing still, facing that direction. This is not an animation and not a spin. Do not draw in-between angles.",
     `Do not draw the ${opts.have} view. We already have it. Do not add any view that is not listed.`,
+    opts.have === "right" || opts.have === "left"
+      ? "The front view faces the camera and shows the chest. It is narrower than the side profile. Do not draw another side profile in that slot."
+      : "",
     `Layout: ONE row of exactly ${n} figures. Each figure is at most one sixth of the page width, with a white gap wider than a figure so they never touch.`,
     ...opts.views.map((view, i) => `View ${i + 1}: ${CARDINAL_LINE[view]}.`),
     `Exactly ${n} figures. Same colours, markings and proportions as the reference.`,
@@ -403,19 +412,29 @@ function motionHint(bodyType: string | undefined, motion: string): string {
   }
   if (!/\b(walk|walking|walks|run|running|runs|jog|march|stride|sprint)\b/i.test(motion)) return "";
   const phases = "The cycle is contact, down, passing, up, then the opposite leg. Same facing as the reference. Do not turn to face the camera.";
-  if (bodyType === "quadruped") return `Quadruped walk in place. ${phases} Exactly one animal in every pose.`;
+  if (bodyType === "quadruped") {
+    return "Quadruped walk in place, the gait a cat uses. Diagonal pairs alternate: the near foreleg plants with the far hind leg, then the other diagonal. Each paw lifts, swings forward and plants. The spine bobs a little. The last frame leads straight back into the first. Same facing as the reference. Do not turn to face the camera. Exactly one animal in every pose.";
+  }
   return `Walk cycle in place. ${phases} Exactly one character in every pose.`;
 }
 
+/** Four keys of a quadruped walk: the two diagonal contacts and the two passing poses between them. */
+const QUAD_SIDE_4 = [
+  "Contact, diagonal A. Side profile, same facing as the reference. The near forepaw is stretched forward and planted, the far hind paw is stretched straight back and planted. The other two paws are tucked under the belly, just lifting. Body level. One animal.",
+  "Passing, diagonal A. Those two planted paws push off and lift. The near hind paw and the far forepaw swing forward past them, clear of the ground. The body rises a little. Same side view. One animal.",
+  "Contact, diagonal B. The opposite pair is now planted: the far forepaw reaches forward and down, the near hind paw stretches back. This is not a copy of the first frame. Body level. Same side view. One animal.",
+  "Passing, diagonal B. That pair lifts and swings forward, the first diagonal reaches ahead again so the next frame is the first contact. The body dips slightly. Same side view. One animal. The loop is seamless.",
+];
+
 const QUAD_SIDE = [
-  "Contact, left lead. Side profile, same facing as the reference. Near forepaw reaches forward and touches down, opposite hind paw stretches straight back, the other two paws are under the belly.",
-  "Down. The body drops and those planted legs bend. The belly is closest to the ground. Still the same side view.",
-  "Passing. The free forepaw and free hind paw swing forward past the planted legs. The body rises. Same side view.",
-  "Up. The trailing hind paw pushes off and leaves the ground, the reaching forepaw lifts, the body is highest. Same side view.",
-  "Contact, right lead. The other forepaw now touches down in front and the other hind paw stretches back. Opposite of the first contact. Same side view.",
+  "Contact, left lead. Side profile, same facing as the reference. Near forepaw reaches forward and touches down, the opposite hind paw stretches straight back. The other diagonal is under the belly.",
+  "Down. The body drops onto that planted diagonal and those legs bend. The belly is closest to the ground. Still the same side view.",
+  "Passing. The free forepaw and free hind paw swing forward past the planted legs, clear of the ground. The body rises. Same side view.",
+  "Up. The trailing hind paw pushes off, the reaching forepaw is in the air, the body is highest. Same side view.",
+  "Contact, right lead. The other diagonal now touches down: the other forepaw in front, the other hind paw stretched back. Not a copy of the first contact. Same side view.",
   "Down, right lead. The body drops onto that new planted pair. Same side view.",
   "Passing, right lead. The free paws swing through under the body. Same side view.",
-  "Up, right lead. Push off so the next frame can be the first contact. Same side view.",
+  "Up, right lead. Push off so the next frame is the first contact. The loop is seamless. Same side view.",
 ];
 
 const QUAD_FRONT = [
@@ -451,11 +470,12 @@ const BIPED_FRONT = [
   "Up, other foot. Push off back toward the first contact.",
 ];
 
-/** Canonical walk phases. Four frames are contact, down, passing, up. Six adds the opposite step. */
+/** Canonical walk phases. A 4-frame quadruped cycle is the two diagonal contacts and the passing poses between them. */
 export function walkCyclePoses(count: number, body: "biped" | "quadruped", view: "front" | "side" | "back"): string[] {
   const side = view !== "front";
   const phases = body === "quadruped" ? (side ? QUAD_SIDE : QUAD_FRONT) : (side ? BIPED_SIDE : BIPED_FRONT);
   const n = Math.max(1, count);
+  if (body === "quadruped" && side && n <= 4) return QUAD_SIDE_4.slice(0, n);
   if (n <= 4) return phases.slice(0, n);
   if (n >= 8) return Array.from({ length: n }, (_, i) => phases[i % 8]);
   return phases.slice(0, n);
@@ -490,8 +510,11 @@ export function buildWalkCyclePrompt(opts: {
   return [
     `Using the reference image, redraw EXACTLY this same ${style} character (${opts.subject.slice(0, 180)}) walking in place, ${facing}.`,
     "This is a walk cycle, not a turn. Every frame keeps the reference's camera angle. Do not rotate the character to face the camera.",
+    opts.body === "quadruped"
+      ? "Quadruped gait: diagonal pairs alternate. The near foreleg steps with the opposite hind leg, then the other pair. Each paw lifts, swings forward and plants. The body bobs slightly. Draw the whole animal in every frame, no pasted pieces and no seam across the belly."
+      : "The legs change pose in every frame. The body keeps the reference's proportions.",
     "Identical design, colors, proportions, outline and size. Exactly one character per pose.",
-    "Phases in order: contact, down, passing, up, then the opposite leg.",
+    "The last frame leads back into the first so the loop has no jump.",
     ...walkCyclePoses(opts.frames, opts.body, opts.view).map((pose, i) => `Frame ${i + 1}: ${pose}`),
     `Layout: ${opts.rows} rows of ${opts.cols} poses, ${opts.frames} poses in reading order, with a white gap wider than the character between neighbours. Every figure is the same height and stands on the same ground line.`,
     "Plain flat solid pure white background. No grid, boxes, labels, text, ground, shadows or motion blur.",

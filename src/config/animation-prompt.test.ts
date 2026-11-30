@@ -27,8 +27,8 @@ describe("animation prompt scale lock", () => {
       frames: ["a", "b", "c", "d", "e", "f"],
       bodyType: "quadruped",
     });
-    expect(walk).toMatch(/contact, down, passing, up/);
-    expect(walkCyclePoses(4, "quadruped", "side").map((p) => p.split(".")[0])).toEqual(["Contact, left lead", "Down", "Passing", "Up"]);
+    expect(walk).toMatch(/Diagonal pairs alternate/);
+    expect(walkCyclePoses(4, "quadruped", "side").map((p) => p.split(".")[0])).toEqual(["Contact, diagonal A", "Passing, diagonal A", "Contact, diagonal B", "Passing, diagonal B"]);
     expect(walkCyclePoses(6, "quadruped", "side")[4]).toMatch(/right lead/);
     expect(pouncePoses(4).map((p) => p.split(".")[0])).toEqual(["Crouch", "Launch", "Leap", "Land"]);
     const pounce = buildAnimationPrompt({

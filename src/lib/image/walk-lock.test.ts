@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Frame } from "./animation";
-import { dropDuplicateView, dropLightExtra, lockUpperBody, torsoDeviation, torsoWithinLimit } from "./walk-lock";
+import { dropDuplicateView, dropLightExtra, isSameProfile, matchCharacterHeight } from "./walk-lock";
+import { hasHorizontalSeam, quadrupedGaitAlternates } from "./walk-check";
 import { downloadHref, safeDownloadName } from "../file-download";
 import { referenceFacing } from "@/config/animations";
 
@@ -15,32 +16,30 @@ function solid(w: number, h: number, rects: [number, number, number, number][], 
   return { data, width: w, height: h };
 }
 
-describe("walk body lock", () => {
-  const reference = solid(40, 80, [[8, 0, 32, 80]]);
+describe("walk gait and seam", () => {
+  const body = [18, 4, 46, 28] as [number, number, number, number];
 
-  it("rejects a torso that is much narrower than the reference", () => {
-    const squashed = solid(40, 80, [[16, 0, 24, 44], [10, 44, 30, 80]]);
-    const dev = torsoDeviation(reference, squashed);
-    expect(dev).not.toBeNull();
-    expect(torsoWithinLimit(dev)).toBe(false);
+  it("accepts a side-view cycle whose contacts are wide and whose passing poses differ", () => {
+    const frames = [
+      solid(64, 40, [body, [2, 30, 12, 40], [52, 30, 62, 40]]),
+      solid(64, 40, [body, [24, 30, 32, 40], [34, 32, 42, 40]]),
+      solid(64, 40, [body, [6, 30, 16, 40], [46, 30, 58, 40]]),
+      solid(64, 40, [body, [20, 32, 28, 40], [38, 30, 48, 40]]),
+    ];
+    expect(quadrupedGaitAlternates(frames)).toBe(true);
   });
 
-  it("accepts the same torso with different legs", () => {
-    const stepped = solid(48, 80, [[12, 0, 36, 44], [4, 44, 20, 80], [28, 50, 44, 80]]);
-    expect(torsoWithinLimit(torsoDeviation(reference, stepped))).toBe(true);
+  it("rejects a cycle that repeats one pose", () => {
+    const pose = solid(64, 40, [body, [8, 30, 18, 40], [46, 30, 56, 40]]);
+    expect(quadrupedGaitAlternates([pose, pose, pose, pose])).toBe(false);
   });
 
-  it("pastes the reference torso and keeps the generated legs", async () => {
-    const stepped = solid(40, 80, [[8, 0, 32, 44], [2, 44, 14, 80], [26, 50, 38, 80]], [10, 20, 200]);
-    const [locked] = await lockUpperBody(reference, [stepped], false);
-    // Upper body pixel is the reference orange, not the generated blue.
-    const top = (4 * locked.width + 12) * 4;
-    expect(locked.data[top]).toBe(200);
-    expect(locked.data[top + 2]).toBe(30);
-    // A leg pixel below the cut stays the generated colour.
-    let blue = 0;
-    for (let i = 0; i < locked.data.length; i += 4) if (locked.data[i + 2] === 200 && locked.data[i + 3] === 255) blue++;
-    expect(blue).toBeGreaterThan(10);
+  it("rejects a hard horizontal colour cut and ignores a flat body", () => {
+    const seamed = solid(40, 80, [[8, 0, 32, 40]], [200, 80, 30]);
+    const legs = solid(40, 80, [[8, 40, 32, 80]], [10, 20, 200]);
+    for (let i = 0; i < legs.data.length; i++) if (legs.data[i + 3]) seamed.data[i] = legs.data[i];
+    expect(hasHorizontalSeam(seamed)).toBe(true);
+    expect(hasHorizontalSeam(solid(40, 80, [[8, 0, 32, 80]]))).toBe(false);
   });
 });
 
@@ -62,9 +61,26 @@ describe("direction repair", () => {
     expect(kept.map((f) => f.width)).toEqual([16, 18]);
   });
 
-  it("treats a side-view cat as the right-facing reference", () => {
+  it("does not accept a second side profile as the front view", () => {
+    const side = solid(48, 24, [[0, 0, 48, 24]]);
+    const anotherSide = solid(50, 26, [[0, 0, 50, 26]]);
+    const front = solid(18, 28, [[0, 0, 18, 28]]);
+    expect(isSameProfile(side, anotherSide)).toBe(true);
+    expect(isSameProfile(side, front)).toBe(false);
+  });
+
+  it("scales every view to the reference character height", async () => {
+    const tall = solid(20, 40, [[4, 0, 16, 40]]);
+    const short = solid(16, 20, [[2, 0, 14, 20]]);
+    const [a, b] = await matchCharacterHeight([tall, short], false, 40);
+    expect(a.height).toBe(40);
+    expect(b.height).toBe(40);
+  });
+
+  it("treats a wide silhouette as a right-facing profile even without those words", () => {
     expect(referenceFacing("Fluffy cat, side view facing right")).toBe("right");
     expect(referenceFacing("a knight")).toBe("front");
+    expect(referenceFacing("orange tabby", 1.45)).toBe("right");
   });
 });
 
