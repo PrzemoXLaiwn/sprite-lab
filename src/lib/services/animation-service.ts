@@ -65,6 +65,7 @@ import {
   workDeadline,
 } from "@/lib/services/animation-budget";
 import { PRICE } from "@/lib/billing/features";
+import { makeI2vWalk } from "@/lib/i2v/walk";
 
 /** List price of one image pass at this sheet size — for the per-operation cost cap. */
 const passPrice = (size: number) => (size > 1024 ? PRICE.grid2048 : PRICE.grid1024);
@@ -118,6 +119,17 @@ export async function makeAnimation(input: MakeAnimationInput): Promise<MakeAnim
   const deadline = input.deadline ?? workDeadline(Date.now());
   const option = animationFrameOption(input.frames);
   if (input.tile) return makeTileAnimation({ ...input, deadline });
+  // A walk is a video of the character stepping, not a sheet of redrawn poses.
+  if (isWalkMotion(input.motion)) {
+    const walk = await makeI2vWalk({ reference: input.reference, prompt: input.prompt, deadline });
+    return {
+      anim: walk.anim,
+      plan: { bodyType: "biped", subject: (input.prompt || "character").slice(0, 120), consistency: "same character and the same props", frames: [], planned: false },
+      prompt: walk.prompt,
+      cost: walk.cost,
+      smoothed: false,
+    };
+  }
 
   const plan = await planAnimation({
     image: input.reference,

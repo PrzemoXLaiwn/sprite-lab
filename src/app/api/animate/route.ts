@@ -370,7 +370,12 @@ export async function POST(request: Request) {
     console.error("[Animate] Failed:", msg);
     if (err instanceof AnimationQualityError) {
       await op.fail("ANIMATION_QUALITY");
-      return NextResponse.json({ error: "This animation wasn't usable, so your credits were refunded. Please try again." }, { status: 502 });
+      const walk = /walk|profile|green outline/i.test(err.message);
+      return NextResponse.json({
+        error: walk
+          ? "This walk didn't pass the quality check, so your credits were refunded. A clear side-view sprite is the most reliable."
+          : "This animation wasn't usable, so your credits were refunded. Please try again.",
+      }, { status: 502 });
     }
     const balance = isProviderBalanceMessage(msg);
     const slow = !balance && isOutOfTime(err);

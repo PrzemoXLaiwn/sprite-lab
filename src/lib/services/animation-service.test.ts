@@ -21,6 +21,17 @@ vi.mock("@/lib/runware", () => ({
   }),
 }));
 vi.mock("@/lib/billing/ledger", () => ({ canSpend: () => true }));
+const { i2vCalls } = vi.hoisted(() => ({ i2vCalls: [] as string[] }));
+vi.mock("@/lib/i2v/walk", () => ({
+  makeI2vWalk: vi.fn(async (opts: { prompt: string }) => {
+    i2vCalls.push(opts.prompt);
+    return {
+      anim: { frames: [Buffer.from("f")], frameCount: 8, frameWidth: 32, frameHeight: 48, sheetPng: Buffer.from("sheet"), gif: Buffer.from("gif"), fps: 8 },
+      cost: 0.05,
+      prompt: "side-view walk",
+    };
+  }),
+}));
 // Per call: how many sprites the fake sheet yields (default: the full layout)
 const extractCounts: number[] = [];
 // Frames from the looser background key. Empty means "no better cut".
@@ -68,7 +79,7 @@ const input = (deadline: number) => ({
   reference: Buffer.from("ref"),
   prompt: "knight",
   categoryId: "CHARACTERS",
-  motion: "walk",
+  motion: "idle",
   frames: 6,
   smooth: true,
   pixel: true,
@@ -239,6 +250,17 @@ describe("makeAnimation time budget (smooth, 6 frames)", () => {
     await expect(makeAnimation({ ...input(workDeadline(T0)), motion: "pounce", anchor: "ground" })).rejects.toBeInstanceOf(AnimationQualityError);
     expect(gridCalls).toHaveLength(2);
     expect(gridPrompts[1]).toMatch(/previous sheet was rejected/);
+  });
+
+  it("sends a walk to the video pipeline and does not draw a pose grid", async () => {
+    i2vCalls.length = 0;
+    const before = gridCalls.length;
+    const out = await makeAnimation({ ...input(workDeadline(T0)), motion: "walk" });
+    expect(i2vCalls).toEqual(["knight"]);
+    expect(gridCalls).toHaveLength(before);
+    expect(out.anim.frameCount).toBe(8);
+    expect(out.cost).toBe(0.05);
+    expect(out.smoothed).toBe(false);
   });
 
   it("scales direction views that are only a little smaller onto one height", async () => {
