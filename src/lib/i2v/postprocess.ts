@@ -28,19 +28,21 @@ function greenish(r: number, g: number, b: number): boolean {
 }
 
 /**
- * Chroma-key green: green is the strongest channel, the hue sits near pure
- * green, and the colour is saturated. Dark grey fur fails the saturation test.
+ * Chroma-key green, including the pale anti-aliased tint left inside a sprite.
+ * Green has to lead both other channels. Saturated greens cover a wider hue;
+ * pale ones sit near 100–150°. Grey fur fails because green barely leads.
  */
 export function isChromaKey(r: number, g: number, b: number): boolean {
   const mx = Math.max(r, g, b);
   const mn = Math.min(r, g, b);
   if (mx < 36 || g !== mx) return false;
-  if (g < r + 12 || g < b + 12) return false;
+  const lead = Math.min(g - r, g - b);
+  if (lead < 12) return false;
   const sat = (mx - mn) / mx;
-  if (sat < 0.38) return false;
   const d = mx - mn || 1;
   const hue = (60 * ((b - r) / d + 2) + 360) % 360;
-  return hue >= 75 && hue <= 165;
+  if (sat >= 0.38 && hue >= 90 && hue <= 165) return true;
+  return lead >= 24 && sat >= 0.22 && hue >= 100 && hue <= 150;
 }
 
 /** Opaque colours of a source sprite, quantised so a real green costume is kept. */
