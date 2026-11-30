@@ -1,0 +1,33 @@
+{
+  "round": 3,
+  "capUsd": 0.4,
+  "totalUsd": 0.3628,
+  "clips": [
+    {
+      "name": "knight",
+      "turnTask": "1330fdb4-232f-401d-8cb8-a2075f3e0789",
+      "turnCostUsd": 0.06923,
+      "walkTask": "389e66ed-e172-4506-a975-a1b7250b3757",
+      "walkCostUsd": 0.0517
+    },
+    {
+      "name": "witch",
+      "turnTask": "a05703b0-d627-4177-b4bc-1cb000081160",
+      "turnCostUsd": 0.06923,
+      "walkTask": "c5fd7244-d6f0-4545-835a-95d8389502a9",
+      "walkCostUsd": 0.0517
+    },
+    {
+      "name": "fox",
+      "turnTask": "6fcd74c3-b984-4ae2-b63a-9a8d160bf81d",
+      "turnCostUsd": 0.06923,
+      "walkTask": "4411bdcf-8028-4ff8-ad9a-4e489f8dba74",
+      "walkCostUsd": 0.0517
+    }
+  ],
+  "reusedWithoutNewCharge": [
+    "cat",
+    "dog"
+  ],
+  "note": "Cat and dog were re-processed with the fixed QA on the round-2 clips. No new provider call."
+}
