@@ -2,6 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { anatomicalBend, bendOf, contactLeg, legSample, MAX_BEND, poseWalk, solveTwoBone } from "./gait";
+import { classify } from "./generic-pipeline";
 import { animateQuadruped } from "./pipeline";
 import { applyOverride, proposeRig } from "./propose";
 import { blitRotated, empty, loadRgba, opaqueBounds, opaqueCount } from "./raster";
@@ -195,14 +196,15 @@ describe("cat fixture", () => {
       expect(count).toBeLessThan(sourceCount * 1.35);
     }
     expect(walk.filled).toBeGreaterThan(0);
-    // The whole leg swings: the paw travels, and a planted paw stays on the ground.
+    // The visible columns swing and a planted paw of those columns stays down.
+    // A side view that only draws two columns does not invent a far pair.
     const flX = walk.poses.map((pose) => pose.legs.fl.paw.x);
-    const brX = walk.poses.map((pose) => pose.legs.br.paw.x);
+    const blX = walk.poses.map((pose) => pose.legs.bl.paw.x);
     expect(Math.max(...flX) - Math.min(...flX)).toBeGreaterThan(24);
-    expect(Math.max(...brX) - Math.min(...brX)).toBeGreaterThan(24);
+    expect(Math.max(...blX) - Math.min(...blX)).toBeGreaterThan(24);
     for (const pose of walk.poses) {
       expect(Math.abs(pose.bob)).toBeLessThanOrEqual(2);
-      for (const id of LEG_IDS) {
+      for (const id of ["bl", "fl"] as const) {
         if (pose.legs[id].lift !== 0) continue;
         expect(Math.abs(pose.legs[id].paw.y - walk.rig.groundY)).toBeLessThan(1.25);
       }
@@ -240,7 +242,7 @@ describe("cat fixture", () => {
 
   it("honours a normalized joint override", async () => {
     const image = await loadRgba(fixture);
-    const detected = proposeRig(image);
+    const detected = animateQuadruped(image).detected;
     const moved = detected.joints.head.x / image.width - 0.02;
     const walk = animateQuadruped(image, { joints: { head: { x: moved, y: detected.joints.head.y / image.height } } });
     expect(walk.rig.joints.head.x).toBeCloseTo(moved * image.width, 4);
@@ -248,5 +250,42 @@ describe("cat fixture", () => {
     const again = applyOverride(detected, { facing: "left" });
     expect(again.facing).toBe("left");
     expect(again.joints.pelvis).toEqual(detected.joints.pelvis);
+  });
+});
+
+describe("body type", () => {
+  function maskOf(width: number, height: number, paint: (set: (x: number, y: number) => void) => void): { mask: Uint8Array; box: { x0: number; y0: number; x1: number; y1: number } } {
+    const mask = new Uint8Array(width * height);
+    paint((x, y) => {
+      if (x >= 0 && y >= 0 && x < width && y < height) mask[y * width + x] = 1;
+    });
+    return { mask, box: { x0: 0, y0: 0, x1: width - 1, y1: height - 1 } };
+  }
+
+  it("calls a tall figure with a centred head a biped", () => {
+    const { mask, box } = maskOf(40, 80, (set) => {
+      for (let y = 4; y < 22; y++) for (let x = 14; x < 26; x++) set(x, y);
+      for (let y = 22; y < 58; y++) for (let x = 10; x < 30; x++) set(x, y);
+      for (let y = 58; y < 76; y++) {
+        for (let x = 12; x < 18; x++) set(x, y);
+        for (let x = 22; x < 28; x++) set(x, y);
+      }
+    });
+    expect(classify(mask, 40, box).kind).toBe("biped");
+  });
+
+  it("calls a long side-on figure a quadruped", () => {
+    const { mask, box } = maskOf(120, 60, (set) => {
+      for (let y = 8; y < 28; y++) for (let x = 70; x < 96; x++) set(x, y);
+      for (let y = 18; y < 40; y++) for (let x = 24; x < 96; x++) set(x, y);
+      for (let y = 6; y < 24; y++) for (let x = 8; x < 28; x++) set(x, y);
+      for (let y = 40; y < 56; y++) {
+        for (let x = 30; x < 40; x++) set(x, y);
+        for (let x = 70; x < 80; x++) set(x, y);
+      }
+    });
+    const found = classify(mask, 120, box);
+    expect(found.kind).toBe("quadruped");
+    expect(found.view).toBe("side");
   });
 });

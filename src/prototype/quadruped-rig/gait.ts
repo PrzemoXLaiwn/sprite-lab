@@ -25,7 +25,7 @@ export const MAX_BEND = (110 * Math.PI) / 180;
 
 /** One step drops and rises the torso by this many pixels. */
 export const BOB_PX = 2;
-const TILT_RAD = (0.35 * Math.PI) / 180;
+const TILT_RAD = (1.5 * Math.PI) / 180;
 const TAIL_RAD = (8 * Math.PI) / 180;
 
 /**
@@ -242,6 +242,10 @@ export function poseWalk(rig: QuadrupedRig, frameCount = WALK_FRAME_COUNT): Walk
       const hip = transformBodyPoint(rig.joints[bones.hip], pivot, bob, tilt);
       const lengths = legLengths(rig, id);
       const sample = legSample(index, id);
+      // Weight sits on a planted limb and comes off one that is in the air.
+      // The footfall schedule itself is unchanged.
+      if (sample.lift === 0) hip.y += 2;
+      else if (sample.lift > 0.5) hip.y -= 1;
       const bendSide = anatomicalBend(bones.kind, rig.facing);
       const target = placePaw(hip, sample, lengths, rig.facing, rig.groundY);
       const limited = solveLimited(hip, target, lengths.upper, lengths.lower, bendSide);
@@ -262,8 +266,8 @@ export function poseWalk(rig: QuadrupedRig, frameCount = WALK_FRAME_COUNT): Walk
     frames.push({
       index,
       bob,
-      headBob: Math.sin((index / WALK_FRAME_COUNT) * Math.PI * 4 + 0.8) * 1,
-      headNod: Math.sin((index / WALK_FRAME_COUNT) * Math.PI * 4) * ((2.2 * Math.PI) / 180),
+      headBob: -bob * 0.7,
+      headNod: -tilt * 0.9,
       tilt,
       tailSway: tailSway(index),
       contact: contactLeg(index),

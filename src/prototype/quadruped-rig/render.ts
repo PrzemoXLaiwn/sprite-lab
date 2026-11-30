@@ -1,7 +1,7 @@
 // Draw one walk frame. Far legs, then the tail, then the body, then the near
 // legs. Every blit is a rigid rotation — the canvas size never changes.
 
-import { blitImage, blitRotated, closeCracks, empty, removeIslands, removeStrayPixels, type BlitStats } from "./raster";
+import { blitRotated, closeCracks, empty, removeIslands, removeStrayPixels, type BlitStats } from "./raster";
 import { legRotation, spinePivot, transformBodyPoint } from "./gait";
 import { LEGS, type Image, type LegId, type QuadrupedRig } from "./types";
 import type { Segmented } from "./segment";
@@ -22,14 +22,7 @@ export function renderFrame(parts: Segmented, rig: QuadrupedRig, pose: WalkFrame
   for (const id of far) add(drawLeg(parts, rig, pose, id, dst));
 
   const pivot = spinePivot(rig);
-  const base = transformBodyPoint(rig.joints.tailBase, pivot, pose.bob, pose.tilt);
-  const sway = pose.tilt + pose.tailSway;
-  // One rigid blit. Splitting the plume and rotating the halves separately
-  // opens a seam across the fur.
-  const tail = empty(rig.width, rig.height);
-  blitImage(parts.tail[0], tail, 0, 0);
-  blitImage(parts.tail[1], tail, 0, 0);
-  add(blitRotated(tail, dst, rig.joints.tailBase, base, sway));
+  add(drawTailWave(parts, rig, pose, pivot, dst));
 
   add(blitRotated(parts.body, dst, pivot, { x: pivot.x, y: pivot.y + pose.bob }, pose.tilt));
   for (const id of near) add(drawLeg(parts, rig, pose, id, dst));
@@ -39,6 +32,31 @@ export function renderFrame(parts: Segmented, rig: QuadrupedRig, pose: WalkFrame
   removeStrayPixels(dst);
   removeIslands(dst, 12);
   return { image: dst, stats: { clipped } };
+}
+
+/**
+ * The tail is one piece. Splitting a fluffy plume and rotating the halves
+ * apart opens a hole through the fur, so the wave is the whole tail, lagged
+ * a quarter cycle behind the torso pitch.
+ */
+function drawTailWave(parts: Segmented, rig: QuadrupedRig, pose: WalkFrame, pivot: { x: number; y: number }, dst: Image): BlitStats {
+  const tail = empty(rig.width, rig.height);
+  let any = false;
+  for (const piece of parts.tail) {
+    for (let i = 0; i < piece.data.length; i += 4) {
+      if (piece.data[i + 3] === 0 || tail.data[i + 3] !== 0) continue;
+      tail.data[i] = piece.data[i];
+      tail.data[i + 1] = piece.data[i + 1];
+      tail.data[i + 2] = piece.data[i + 2];
+      tail.data[i + 3] = piece.data[i + 3];
+      any = true;
+    }
+  }
+  if (!any) return { clipped: 0 };
+  const base = transformBodyPoint(rig.joints.tailBase, pivot, pose.bob, pose.tilt);
+  const phase = (pose.index / 8) * Math.PI * 2;
+  const lag = Math.sin(phase - 1.1) * (8 * Math.PI / 180);
+  return blitRotated(tail, dst, rig.joints.tailBase, base, pose.tilt + lag);
 }
 
 function drawLeg(parts: Segmented, rig: QuadrupedRig, pose: WalkFrame, id: LegId, dst: Image): BlitStats {

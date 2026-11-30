@@ -16,7 +16,7 @@ export interface LegLayers {
 export interface Segmented {
   body: Image;
   head: Image;
-  tail: [Image, Image];
+  tail: Image[];
   legs: Record<LegId, LegLayers>;
   /** Torso pixels filled along the cut. */
   filled: number;

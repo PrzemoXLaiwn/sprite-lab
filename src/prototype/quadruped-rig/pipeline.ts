@@ -3,7 +3,7 @@
 // =============================================================================
 // Drawn leg parts → lateral-sequence walk. Not wired into /api/animate.
 
-import { buildCutout } from "./drawn-parts";
+import { animateParts } from "./generic-pipeline";
 import { poseWalk, type WalkFrame } from "./gait";
 import { applyOverride } from "./propose";
 import { renderWalk } from "./render";
@@ -23,7 +23,7 @@ export interface QuadrupedWalk {
 }
 
 export function animateQuadruped(image: Image, override?: RigOverride): QuadrupedWalk {
-  const cutout = buildCutout(image);
+  const cutout = animateParts(image);
   const detected = cutout.rig;
   const rig = applyOverride(detected, override);
   const parts = cutout.parts;
