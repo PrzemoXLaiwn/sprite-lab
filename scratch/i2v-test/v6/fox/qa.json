@@ -1,0 +1,145 @@
+{
+  "name": "fox",
+  "frames": [
+    30,
+    32,
+    33,
+    35,
+    37,
+    38,
+    40,
+    41,
+    43,
+    45,
+    46,
+    48
+  ],
+  "cycle": [
+    30,
+    48
+  ],
+  "staff": "The staff stays in front of the robe on this cycle. Sampling the whole 4 s clip made the short step look like pedalling.",
+  "fixableWithoutNewClip": true,
+  "qa": [
+    {
+      "before": [
+        0,
+        0
+      ],
+      "after": [
+        0,
+        0
+      ]
+    },
+    {
+      "before": [
+        0,
+        0
+      ],
+      "after": [
+        0,
+        0
+      ]
+    },
+    {
+      "before": [
+        0,
+        0
+      ],
+      "after": [
+        0,
+        0
+      ]
+    },
+    {
+      "before": [
+        0,
+        0
+      ],
+      "after": [
+        0,
+        0
+      ]
+    },
+    {
+      "before": [
+        4,
+        0
+      ],
+      "after": [
+        0,
+        0
+      ]
+    },
+    {
+      "before": [
+        0,
+        0
+      ],
+      "after": [
+        0,
+        0
+      ]
+    },
+    {
+      "before": [
+        0,
+        0
+      ],
+      "after": [
+        0,
+        0
+      ]
+    },
+    {
+      "before": [
+        0,
+        0
+      ],
+      "after": [
+        0,
+        0
+      ]
+    },
+    {
+      "before": [
+        0,
+        0
+      ],
+      "after": [
+        0,
+        0
+      ]
+    },
+    {
+      "before": [
+        2,
+        0
+      ],
+      "after": [
+        0,
+        0
+      ]
+    },
+    {
+      "before": [
+        0,
+        0
+      ],
+      "after": [
+        0,
+        0
+      ]
+    },
+    {
+      "before": [
+        0,
+        0
+      ],
+      "after": [
+        0,
+        0
+      ]
+    }
+  ]
+}
