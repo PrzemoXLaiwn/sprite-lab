@@ -1,0 +1,10 @@
+{
+  "capUsd": 0.15,
+  "totalUsd": 0.11923,
+  "calls": [
+    { "name": "rat-profile-1", "model": "google:4@3", "costUsd": 0.06923, "taskUUID": "fc999bea-8192-4642-af8d-5a925dc74e40" },
+    { "name": "rat-minimax", "model": "minimax:h3@lite", "costUsd": 0.05, "taskUUID": "b283bcb0-70f6-445f-8aee-c9afce7ba617" }
+  ],
+  "notRun": ["witch", "skeleton"],
+  "stoppedBecause": "After the rat profile and clip, 0.03077 remained. A profile is 0.06923 and a clip is 0.05, so neither fit."
+}

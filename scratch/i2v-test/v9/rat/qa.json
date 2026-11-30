@@ -1,0 +1,50 @@
+{
+  "name": "rat",
+  "identity": "pass",
+  "identityNote": "No sword, wings or extra props. The automatic silhouette check first flagged a pose change; the tightened check does not.",
+  "stepping": true,
+  "cycle": {
+    "found": true,
+    "peaks": [
+      15,
+      32,
+      51,
+      68,
+      87
+    ],
+    "separation": 180.8,
+    "ratio": 0.731,
+    "reversed": false,
+    "loopDelta": 0.013,
+    "maxStepDelta": 0.096,
+    "jumpThreshold": 0.11,
+    "end": 52
+  },
+  "greenRim": 0,
+  "frameSize": [
+    321,
+    221
+  ],
+  "frames": [
+    15,
+    17,
+    19,
+    21,
+    23,
+    25,
+    27,
+    29,
+    31,
+    33,
+    35,
+    37,
+    39,
+    41,
+    43,
+    45,
+    47,
+    49,
+    51,
+    52
+  ]
+}
