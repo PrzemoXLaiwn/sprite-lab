@@ -14,6 +14,7 @@ describe("buildRotationPrompt", () => {
     expect(p).toMatch(/same individual/);
     expect(p).toMatch(/Scale lock/);
     expect(p).toMatch(/Do not zoom/);
+    expect(p).toMatch(/paper-thin/);
     expect(p).not.toMatch(/previous sheet was rejected/);
     expect(p).not.toMatch(/Leave the last/);
   });

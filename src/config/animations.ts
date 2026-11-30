@@ -8,6 +8,8 @@
  * credit) returns at least 1.5× the reserved provider cost, and a full smooth
  * job still covers its spend cap on Studio. `smoothExtra` pays for the
  * in-between pass. Nov 2026: 4/6/9 frames were 7/11/12, smooth extra 5/7/7.
+ * Live prices customers pay are these constants: 4 frames 11, 6 frames 15,
+ * smooth 9 frames 23 (15+8), rig `RIG_CREDITS` 4. Do not change them here.
  */
 export const ANIMATION_FRAME_OPTIONS = [
   { frames: 4, cols: 2, rows: 2, size: 1024, credits: 11, smoothExtra: 5, label: "4 frames", hint: "Classic retro loop" },
@@ -107,6 +109,18 @@ export function rotationFor(id: string | null | undefined): RotationOption | nul
   return ROTATIONS.find((r) => r.id === id) ?? null;
 }
 
+/**
+ * A suggested or typed "turnaround" is the direction sheet (front / side / back),
+ * not a 6-frame pose cycle. Pose-cycle turnarounds collapse the front and back
+ * into a thin torso because that prompt forbids changing the facing.
+ */
+export function directionSheetForMotion(label: string, motion: string): "rotate4" | "rotate8" | null {
+  const text = `${label}\n${motion}`;
+  if (!/\bturn-?arounds?\b/i.test(text)) return null;
+  if (/\b(8|eight)\s*(directions?|views?)\b/i.test(text)) return "rotate8";
+  return "rotate4";
+}
+
 /** Things that face a direction: people and monsters. */
 export function supportsRotation(categoryId: string | null | undefined): boolean {
   return ["CHARACTERS", "CREATURES"].includes((categoryId ?? "").toUpperCase());
@@ -177,6 +191,7 @@ export function buildRotationPrompt(opts: { directions: 4 | 8; cols: number; row
     `Using the reference image, draw a ${opts.directions}-direction rotation sheet of EXACTLY this same ${style} sprite (${opts.subject.slice(0, 200)}) for a top-down / isometric game.`,
     "Identical design, colors, proportions, outline, size and art style in every view. Standing in the same neutral pose — only the viewing direction changes. Held items stay in the same hand.",
     "Scale lock: every view is the same height. Do not zoom in on any view, and do not slide a view off the shared ground line.",
+    "Front and back views show the full width of the body from that angle: both sides of the head, chest and hips. Never a paper-thin edge-on torso. A back view is as solid as the front view.",
     "Every view is this same individual from that angle: same species, same hair, same skin, same outfit colours and the same accessories. A back view is the back of this character, not a different creature or costume.",
     opts.rows === 1
       ? `Layout: ONE row of exactly ${names.length} views on one blank white page, side by side from left to right. Each figure is small and narrow — no wider than one sixth of the page — with a clear white gap wider than a figure between neighbours, so no two views ever touch or overlap. Every view is the same height and stands on the same invisible ground level.`
@@ -238,17 +253,21 @@ const CHARACTER: AnimationPreset[] = [
   { id: "jump", label: "Jump", anchor: "air", loop: false, frames: 6, motion: "Jump: crouch, take-off with arms up, rising, peak high in the air with legs tucked, falling, landing with knees bent — the body really leaves the ground" },
   { id: "hurt", label: "Hurt", anchor: "ground", loop: false, frames: 4, motion: "Hit reaction: flinch backwards, recoil with a pained face, stagger, recover to the stance" },
   { id: "death", label: "Defeat", anchor: "ground", loop: false, frames: 6, motion: "Defeat: stagger, knees buckle, collapse, lying down (or fading for ghosts)" },
+  { id: "turnaround", label: "Turnaround", anchor: "ground", loop: false, frames: 4, motion: "Turnaround: the same neutral standing pose from the front, the right side, the back and the left side, one view each, identical height on one ground line" },
 ];
 
 const CREATURE: AnimationPreset[] = [
   { id: "idle", label: "Idle", anchor: "ground", loop: true, frames: 4, motion: "Idle loop: breathing, head and neck sway, tail flick, wings settle, jaws or eyes move slightly" },
-  { id: "walk", label: "Move", anchor: "ground", loop: true, frames: 6, motion: "Movement cycle in place using its own anatomy: walk on its legs, slither, hop with squash and stretch, or float — whatever this creature does" },
+  { id: "walk", label: "Walk", anchor: "ground", loop: true, frames: 6, motion: "Walk cycle in place using its own anatomy: paws step in an even rhythm, a snake slithers, a slime hops. Same size, same facing, back or body stays level" },
+  { id: "run", label: "Run", anchor: "ground", loop: true, frames: 6, motion: "Run cycle in place: longer strides or a faster slither or hop, body leaning forward, one moment off the ground if it has feet" },
   { id: "attack", label: "Attack", anchor: "ground", loop: false, frames: 6, motion: "Its natural attack — breath attack for dragons (fire/ice/poison stream from the jaws), otherwise bite, claw swipe, tail whip, horn charge or slam; never a human punch: anticipation, strike, impact, recovery" },
+  { id: "jump", label: "Jump", anchor: "air", loop: false, frames: 6, motion: "Jump: crouch, leave the ground, hang at the top, then land. The body really changes height" },
   { id: "special", label: "Roar / Special", anchor: "ground", loop: false, frames: 6, motion: "Its signature move: a mighty roar with the head thrown back, a spit or magic burst, a ground-slam shockwave, or its breath at full power" },
   { id: "bite", label: "Bite / Claw", anchor: "ground", loop: false, frames: 4, motion: "Close-range melee: lunge forward with a snapping bite or a claw swipe, impact, pull back" },
   { id: "fly", label: "Fly", anchor: "air", loop: true, frames: 6, motion: "Flying or hovering in place: full wing beats (up-stroke, down-stroke), body rises on the down-stroke and dips on the up-stroke; if it has no wings it levitates and sways" },
   { id: "hurt", label: "Hurt", anchor: "ground", loop: false, frames: 4, motion: "Hit reaction: recoil, flinch with a pained face, stagger, recover" },
   { id: "death", label: "Defeat", anchor: "ground", loop: false, frames: 6, motion: "Defeat: stagger, collapse, lying down (or dissolve / fade for slimes and spirits)" },
+  { id: "turnaround", label: "Turnaround", anchor: "ground", loop: false, frames: 4, motion: "Turnaround: the same neutral standing pose from the front, the right side, the back and the left side, one view each, identical height on one ground line" },
 ];
 
 const WEAPON: AnimationPreset[] = [
@@ -291,6 +310,16 @@ const EFFECT: AnimationPreset[] = [
   { id: "travel", label: "Projectile", anchor: "center", loop: true, frames: 4, motion: "Projectile in flight: the effect streaks forward with a flickering tail and trailing particles" },
 ];
 
+/** The motions a game needs on the first screen: idle, walk, run, attack, jump, hurt, death, turnaround. */
+const GAME_PRESET_ORDER = ["idle", "walk", "run", "attack", "jump", "hurt", "death", "turnaround"] as const;
+
+export function gamePresetsFor(categoryId: string | null | undefined): AnimationPreset[] {
+  const cat = (categoryId ?? "").toUpperCase();
+  if (cat !== "CHARACTERS" && cat !== "CREATURES") return [];
+  const all = animationPresetsFor(categoryId);
+  return GAME_PRESET_ORDER.map((id) => all.find((p) => p.id === id)).filter((p): p is AnimationPreset => !!p);
+}
+
 export function animationPresetsFor(categoryId: string | null | undefined): AnimationPreset[] {
   const cat = (categoryId ?? "").toUpperCase();
   if (cat === "CHARACTERS") return CHARACTER;
@@ -320,6 +349,41 @@ const ROW_NAMES: Record<number, string[]> = {
   3: ["top", "middle", "bottom"],
 };
 
+/** Extra pose rules the image model keeps missing when the planner's frame text is vague. */
+function motionHint(bodyType: string | undefined, motion: string): string {
+  if (/\bpounce\b/i.test(motion)) {
+    return "Pounce, one animal only: crouch, leap forward with the front paws stretched out, then land. The body may leave the ground. Do not draw a second animal in any pose.";
+  }
+  if (!/\b(walk|walking|walks|run|running|runs|jog|march|stride|sprint)\b/i.test(motion)) return "";
+  if (bodyType === "quadruped") {
+    return "Quadruped walk in place: a level back, the head at one height, an even four-beat paw sequence so no two frames share the same paw positions. Exactly one animal in every pose.";
+  }
+  return "Even step cycle in place: the torso stays at one height and the arms swing opposite the legs. Exactly one character in every pose.";
+}
+
+export function buildWalkCyclePrompt(opts: {
+  pixel: boolean;
+  subject: string;
+  view: "front" | "side" | "back";
+  frames: number;
+  cols: number;
+  rows: number;
+  body: "biped" | "quadruped";
+}): string {
+  const style = opts.pixel ? "pixel art" : "2D game art";
+  const facing = { front: "facing the viewer", side: "facing right, side profile", back: "facing away from the viewer" }[opts.view];
+  const gait = opts.body === "quadruped"
+    ? "Quadruped gait. The back stays level and the head stays at one height. Paws alternate in an even four-beat walk: each paw reaches forward, plants, pushes back, then lifts. No two frames share the same paw positions."
+    : "Biped gait. The torso stays at one height. Alternate a wide contact step and a passing pose, arms swinging opposite the legs.";
+  return [
+    `Using the reference image, redraw EXACTLY this same ${style} character (${opts.subject.slice(0, 180)}) walking in place, ${facing}.`,
+    "Identical design, colors, proportions, outline and size in every frame. Exactly one character per pose — never two copies and never an overlap.",
+    gait,
+    `Layout: ${opts.rows} rows of ${opts.cols} poses, ${opts.frames} poses in reading order, with a white gap wider than the character between neighbours. Every figure is the same height and stands on the same invisible ground line.`,
+    "Plain flat solid pure white background. No grid, boxes, labels, text, ground, shadows or motion blur.",
+  ].join("\n");
+}
+
 export function buildAnimationPrompt(opts: {
   motion: string;
   pixel: boolean;
@@ -328,18 +392,31 @@ export function buildAnimationPrompt(opts: {
   rows: number;
   frames: string[];
   consistency?: string;
+  bodyType?: string;
+  /** Second attempt, after a sheet with merged, missing or doubled figures. */
+  strict?: boolean;
 }): string {
   const style = opts.pixel ? "pixel art" : "2D game art";
   const n = opts.cols * opts.rows;
+  const hint = motionHint(opts.bodyType, opts.motion);
   const head = [
     `Using the reference image, draw a ${n}-frame animation sprite sheet of EXACTLY this same ${style} sprite (${opts.subject.slice(0, 200)}).`,
     "Identical character design, colors, proportions, outline, size, facing direction and art style in every frame — only the pose changes, and it changes clearly between frames.",
     "Scale lock: the character's height from the top of the head to the feet is the same in every frame, and the torso stays on one vertical line. Do not zoom, crop, or slide the body sideways.",
+    "Exactly one character in each pose. Never draw two copies, a reflection, or overlapping duplicates of the character in the same pose.",
     `Animation: ${opts.motion.slice(0, 300)}.`,
+    hint,
     opts.consistency ? `Keep in every frame: ${opts.consistency.slice(0, 400)}` : "",
     // No "grid"/"cells" wording: it makes the model draw graph paper and divider lines
-    `Layout: ${opts.rows} rows of ${opts.cols} poses on one blank white page, in reading order (left to right, then top to bottom), evenly spaced with wide empty white space between neighbours so no two poses touch. Every pose is the same scale and camera angle as the reference, and all poses in a row stand on the same invisible ground level; when the motion leaves the ground (jump, hop, fly, float) the pose is drawn higher by that amount.`,
+    `Layout: ${opts.rows} rows of ${opts.cols} poses on one blank white page, in reading order (left to right, then top to bottom), evenly spaced with wide empty white space between neighbours so no two poses touch. Every pose is the same scale and camera angle as the reference, and all poses in a row stand on the same invisible ground level; when the motion leaves the ground (jump, hop, fly, float, pounce) the pose is drawn higher by that amount.`,
     "Weapons, staffs and props are rigid: they stay straight, unbroken and full length in every frame.",
+    ...(opts.strict
+      ? [
+          "The previous sheet was rejected.",
+          "Draw the page again with smaller figures and a white gap wider than a figure between neighbours.",
+          `Exactly ${n} poses, each with exactly one character. Count them before you finish.`,
+        ]
+      : []),
   ];
   const tail = "Plain flat solid pure white background everywhere, like a blank sheet of paper. Do not draw any lines on the background: no graph paper, no grid, no guide or divider lines, no boxes or borders, no frame numbers, no labels or captions, no text of any kind, no ground, no shadows, no motion blur.";
   // The image API takes ~2900 chars: share what's left between the frames
@@ -394,6 +471,7 @@ export function buildInbetweenPrompt(opts: {
       ? `Pose ${opts.count} is halfway between key pose ${opts.count} and key pose 1, closing the loop.`
       : `Pose ${opts.count} is halfway between key pose ${opts.count} and key pose 1, easing back to the start.`,
     "Every in-between is a genuinely new pose between its two neighbours — limbs, weapon, cloth and effects halfway along their path — never a copy of either key pose.",
+    "Exactly one character in each pose. Never two copies or an overlap.",
     "The body keeps the same size, height and place on the page as the key poses. Do not zoom or crop. A foot or paw that is planted in both neighbouring key poses stays planted in the same spot.",
     "Identical character design, colors, proportions, size, position, facing direction and art style as the key poses. Weapons and props stay rigid, straight and full length.",
     empty > 0 ? `Leave the last ${empty} place${empty === 1 ? "" : "s"} empty.` : "",

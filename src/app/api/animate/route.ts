@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server";
-import sharp from "sharp";
 import { createClient } from "@/lib/supabase/server";
 import { prisma } from "@/lib/prisma";
 import { startOperation, requestIp, budgetPlan } from "@/lib/billing/operations";
@@ -9,6 +8,7 @@ import { rateLimitUserGeneration } from "@/lib/rate-limit";
 import { safeFetchImage } from "@/lib/safe-fetch";
 import { uploadGenerationBufferToR2 } from "@/lib/r2";
 import { makeAnimation, makeRotation } from "@/lib/services/animation-service";
+import { AnimationQualityError, prepareAnimationReference } from "@/lib/image/animation-qa";
 import { isOutOfTime, workDeadline } from "@/lib/services/animation-budget";
 import { isProviderBalanceMessage, providerUnavailableMessage } from "@/lib/provider-balance";
 import { hasPaidGenerationAccess, PAID_PLAN_CODE, PAID_PLAN_MESSAGE } from "@/lib/billing/paid-generation";
@@ -24,6 +24,7 @@ import {
   animationPresetsFor,
   MOTION_ANCHORS,
   DIRECTION_KEYS,
+  directionSheetForMotion,
   rotationFor,
   supportsRotation,
   RIG_CREDITS,
@@ -35,7 +36,7 @@ import {
 
 /** Anchor implied by a free-text motion ("flying dog" keeps its height). */
 function anchorFromText(text: string): MotionAnchor | null {
-  if (/\b(fly|flies|flying|float|hover|levitat|jump|hop|bounce|leap|swim|soar|take ?off)\w*/i.test(text)) return "air";
+  if (/\b(pounce|fly|flies|flying|float|hover|levitat|jump|hop|bounce|leap|swim|soar|take ?off)\w*/i.test(text)) return "air";
   if (/\b(spin|rotat|twirl|glow|pulse|shine|sparkle)\w*/i.test(text)) return "center";
   if (/\b(dash|charge|lunge|knock ?back|shake|thrust|slide|recoil)\w*/i.test(text)) return "cell";
   return null;
@@ -94,17 +95,22 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Pick a single sprite, not an animation sheet." }, { status: 400 });
   }
 
-  // Directional views (4 / 8 directions) — their own one-pass pipeline
-  const rotation = rotationFor(action);
+  // Directional views (4 / 8 directions) — their own one-pass pipeline.
+  // A suggested "Turnaround" is the same sheet. Running it as a pose cycle
+  // collapses front and back into a thin torso.
+  const suggestedLabel = typeof body?.label === "string" ? body.label.slice(0, 24) : "";
+  const sheetId = rotationFor(action) ? null : directionSheetForMotion(suggestedLabel || action, customMotion);
+  const rotation = rotationFor(action) ?? (sheetId && supportsRotation(source.categoryId) ? rotationFor(sheetId) : null);
   if (rotation) {
     if (!supportsRotation(source.categoryId)) return NextResponse.json({ error: "Directions are available for characters and creatures." }, { status: 400 });
     const pixelR = (source.styleId ?? "").toUpperCase().includes("PIXEL");
     let referenceR: Buffer;
+    let frameHeightR = 512;
     try {
       const { buffer } = await safeFetchImage(source.imageUrl, { maxBytes: 10 * 1024 * 1024 });
-      referenceR = await sharp(buffer)
-        .resize(512, 512, { fit: "contain", background: { r: 255, g: 255, b: 255, alpha: 1 }, kernel: pixelR ? "nearest" : "lanczos3" })
-        .flatten({ background: "#ffffff" }).png().toBuffer();
+      const prepared = await prepareAnimationReference(buffer, pixelR);
+      referenceR = prepared.reference;
+      frameHeightR = prepared.frameHeight;
     } catch {
       return NextResponse.json({ error: "Couldn't load this sprite." }, { status: 400 });
     }
@@ -114,7 +120,7 @@ export async function POST(request: Request) {
     if (!started.ok) return NextResponse.json(started.body, { status: started.status });
     const op = started.op;
     try {
-      const { anim, prompt: rPrompt, cost } = await op.run(() => makeRotation({ reference: referenceR, prompt: source.prompt, pixel: pixelR, rotation, deadline }));
+      const { anim, prompt: rPrompt, cost } = await op.run(() => makeRotation({ reference: referenceR, prompt: source.prompt, pixel: pixelR, rotation, sourceHeight: frameHeightR, deadline }));
       const [sheet, gif] = await Promise.all([
         uploadGenerationBufferToR2(anim.sheetPng, user.id, "png"),
         uploadGenerationBufferToR2(anim.gif, user.id, "gif"),
@@ -155,6 +161,10 @@ export async function POST(request: Request) {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.error("[Rotate] Failed:", msg);
+      if (err instanceof AnimationQualityError) {
+        await op.fail("ANIMATION_QUALITY");
+        return NextResponse.json({ error: "These direction views weren't usable, so your credits were refunded. Please try again." }, { status: 502 });
+      }
       const balance = isProviderBalanceMessage(msg);
       const slow = !balance && isOutOfTime(err);
       const blocked = !balance && !slow && isProviderModeration(msg);
@@ -216,15 +226,17 @@ export async function POST(request: Request) {
     const op = started.op;
     try {
       const { buffer } = await safeFetchImage(source.imageUrl, { maxBytes: 10 * 1024 * 1024 });
+      const { frameHeight } = await prepareAnimationReference(buffer, pixel);
+      const paintedSize = pixel ? {} : { frameSize: frameHeight };
       const anim = await op.run(async () => wantsPixelWalk
         ? await makeSkeletonAnimation(buffer, { pixel: true, motion: "walk" }).catch(() => null)
         // Bipeds get a real skeleton (weight shift, arms, head, tail); anything the
         // rigger can't read falls back to gentle breathing / hovering
         : isItemMotion(rig)
           // Weapons and items move as one rigid piece (swing around the grip…)
-          ? await makeItemMotion(buffer, { kind: rig, pixel })
-          : (rig === "breathe" ? await makeSkeletonIdle(buffer, { pixel, frames: RIG_FRAMES }) : null)
-            ?? await makeRigAnimation(buffer, { kind: rig === "float" ? "float" : "breathe", pixel, frames: RIG_FRAMES }));
+          ? await makeItemMotion(buffer, { kind: rig, pixel, ...paintedSize })
+          : (rig === "breathe" ? await makeSkeletonIdle(buffer, { pixel, frames: RIG_FRAMES, ...paintedSize }) : null)
+            ?? await makeRigAnimation(buffer, { kind: rig === "float" ? "float" : "breathe", pixel, frames: RIG_FRAMES, ...paintedSize }));
       if (anim) {
         const [sheet, gif] = await Promise.all([
           uploadGenerationBufferToR2(anim.sheetPng, user.id, "png"),
@@ -273,13 +285,12 @@ export async function POST(request: Request) {
 
   // Reference: the sprite flattened onto white (the model draws on white too)
   let reference: Buffer;
+  let frameHeight = 512;
   try {
     const { buffer } = await safeFetchImage(source.imageUrl, { maxBytes: 10 * 1024 * 1024 });
-    reference = await sharp(buffer)
-      .resize(512, 512, { fit: "contain", background: { r: 255, g: 255, b: 255, alpha: 1 }, kernel: pixel ? "nearest" : "lanczos3" })
-      .flatten({ background: "#ffffff" })
-      .png()
-      .toBuffer();
+    const prepared = await prepareAnimationReference(buffer, pixel);
+    reference = prepared.reference;
+    frameHeight = prepared.frameHeight;
   } catch {
     return NextResponse.json({ error: "Couldn't load this sprite." }, { status: 400 });
   }
@@ -305,6 +316,7 @@ export async function POST(request: Request) {
       anchor,
       loop,
       tile: isTile,
+      sourceHeight: frameHeight,
       deadline,
     }));
     // The in-between pass didn't line up — the user got key frames only
@@ -355,6 +367,10 @@ export async function POST(request: Request) {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error("[Animate] Failed:", msg);
+    if (err instanceof AnimationQualityError) {
+      await op.fail("ANIMATION_QUALITY");
+      return NextResponse.json({ error: "This animation wasn't usable, so your credits were refunded. Please try again." }, { status: 502 });
+    }
     const balance = isProviderBalanceMessage(msg);
     const slow = !balance && isOutOfTime(err);
     const blocked = !balance && !slow && isProviderModeration(msg);

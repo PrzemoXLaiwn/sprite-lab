@@ -15,6 +15,7 @@
 // =============================================================================
 
 import sharp from "sharp";
+import { feetAnchor, outputPaintedSize, outputPixelGrid } from "./animation-qa";
 import { repairMatte } from "./matte-qa";
 import { keySpriteBackground } from "./sprite-postprocess";
 
@@ -49,6 +50,12 @@ export type FrameAnchor = "ground" | "air" | "cell" | "center";
 export interface AssembleOptions {
   pixel: boolean;
   frameSize?: number;
+  /**
+   * Smallest delivered frame height — the source sprite's height. When set,
+   * the sheet is never scaled below it (pixel art only by whole pixels).
+   * Omit to keep the legacy fixed `frameSize` (256).
+   */
+  minFrameHeight?: number;
   fps?: number;
   anchor?: FrameAnchor;
   /** Line bodies up frame to frame (default true). Off for rotation sheets. */
@@ -221,12 +228,20 @@ export async function assembleAnimation(sprites: Frame[], opts: AssembleOptions)
     switch (anchor) {
       case "center": return { raw, ax: raw.width / 2, ay: raw.height / 2 };
       case "cell": return { raw, ax: raw.cell!.x, ay: raw.cell!.y };
-      case "air": return { raw, ax: footCenter(raw), ay: raw.cell!.y };
-      default: return { raw, ax: footCenter(raw), ay: raw.height };
+      case "air": return { raw, ax: feetAnchor(raw).ax, ay: raw.cell!.y };
+      // Feet on one baseline, torso on one vertical line. A stepping paw
+      // must not drag the whole body sideways between frames.
+      default: {
+        const a = feetAnchor(raw);
+        return { raw, ax: a.ax, ay: a.ay };
+      }
     }
   });
   if (placed.length < 2) throw new Error("Too few frames found in the animation sheet");
-  if ((anchor === "ground" || anchor === "air") && opts.alignBodies !== false) alignBodies(placed);
+  // Air keeps the drawn height, so only the torso is lined up sideways.
+  // Ground already uses the feet anchor above; a second overlap pass was
+  // pulling frames back apart when the pose changed.
+  if (anchor === "air" && opts.alignBodies !== false) alignBodies(placed);
   if (anchor === "air") {
     // Lowest frame sits on the baseline; the rest keep their height above it
     const lowest = Math.min(...placed.map((p) => p.ay - p.raw.height));
@@ -260,11 +275,36 @@ export async function assembleAnimation(sprites: Frame[], opts: AssembleOptions)
   // animation's median so the whole loop shares one look.
   matchColours(aligned);
 
-  // 4. Scale: frame height = frameSize, width follows the canvas
+  // 4. Scale. Legacy callers pin the canvas to frameSize (256). A source height
+  // keeps that many pixels: painted art is scaled to it, pixel art only by
+  // whole pixels, and neither path goes below the source.
   const frames: Buffer[] = [];
   let frameW: number;
   let frameH: number;
-  if (pixel) {
+  if (opts.minFrameHeight && opts.minFrameHeight > 0) {
+    if (pixel) {
+      const sized = outputPixelGrid(canvasW, canvasH, opts.minFrameHeight);
+      frameW = sized.frameW;
+      frameH = sized.frameH;
+      const small = aligned.map((f) => boxDownsample(f, sized.sampleW, sized.sampleH));
+      const palette = sharedPalette(small, 32);
+      for (const f of small) {
+        quantize(f, palette);
+        const png = sized.frameW === sized.sampleW && sized.frameH === sized.sampleH
+          ? await fromRaw(f).png().toBuffer()
+          : await fromRaw(f).resize(sized.frameW, sized.frameH, { kernel: "nearest", fit: "fill" }).png().toBuffer();
+        frames.push(png);
+      }
+    } else {
+      const sized = outputPaintedSize(canvasW, canvasH, opts.minFrameHeight);
+      frameW = sized.frameW;
+      frameH = sized.frameH;
+      for (const f of aligned) {
+        hardenAlpha(f);
+        frames.push(await fromRaw(f).resize(frameW, frameH, { kernel: "lanczos3", fit: "fill" }).png().toBuffer());
+      }
+    }
+  } else if (pixel) {
     // Average down onto one shared pixel grid, then snap to one palette. The
     // averaging also swallows the model's soft anti-aliased edges.
     const gridH = Math.min(PIXEL_GRID, canvasH);
