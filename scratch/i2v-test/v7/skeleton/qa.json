@@ -1,0 +1,10 @@
+{
+  "name": "skeleton",
+  "pass": false,
+  "autoPass": true,
+  "reasons": [
+    "the profile added a bone tail that is not on the source"
+  ],
+  "model": "vidu:3@2",
+  "seen": "Vidu walks with the sword and shield in the right hands. Both profiles grew a bone tail. The retry also added a spear and a pack."
+}

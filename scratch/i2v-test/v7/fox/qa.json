@@ -1,0 +1,10 @@
+{
+  "name": "fox",
+  "pass": false,
+  "autoPass": false,
+  "reasons": [
+    "no full step cycle"
+  ],
+  "model": "vidu:3@2",
+  "seen": "Both models keep the staff in front of the body. The feet only shift. No teal collar this time."
+}

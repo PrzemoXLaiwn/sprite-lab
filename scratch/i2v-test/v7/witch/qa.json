@@ -1,0 +1,8 @@
+{
+  "name": "witch",
+  "pass": true,
+  "autoPass": true,
+  "reasons": [],
+  "model": "vidu:3@2",
+  "seen": "Vidu is a real side-view walk: the legs alternate and the broom stays in the hands. MiniMax also walks, with a smaller step."
+}

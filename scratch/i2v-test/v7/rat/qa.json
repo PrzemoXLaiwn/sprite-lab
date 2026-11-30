@@ -1,0 +1,10 @@
+{
+  "name": "rat",
+  "pass": false,
+  "autoPass": true,
+  "reasons": [
+    "the profile added a sword and wings that are not on the source"
+  ],
+  "model": "minimax:h3@lite",
+  "seen": "The paws cycle, but both profiles invented a sword and wings. The colour check missed them because they are grey like the fur. The retry added a shield as well."
+}

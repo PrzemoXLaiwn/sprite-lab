@@ -1,0 +1,177 @@
+{
+  "capUsd": 1.5,
+  "totalUsd": 1.34884,
+  "perSpriteUsd": {
+    "knight": 0.20173,
+    "fox": 0.20173,
+    "witch": 0.20173,
+    "painted": 0.20173,
+    "rat": 0.27096,
+    "skeleton": 0.27096
+  },
+  "productionEstimateUsd": {
+    "profile": 0.06923,
+    "minimax4s": 0.05,
+    "vidu4s": 0.0825,
+    "oneAnimationLite": 0.11923,
+    "oneAnimationBothModels": 0.20173
+  },
+  "calls": [
+    {
+      "name": "knight-profile-1",
+      "model": "google:4@3",
+      "costUsd": 0.06923
+    },
+    {
+      "name": "fox-profile-1",
+      "model": "google:4@3",
+      "costUsd": 0.06923
+    },
+    {
+      "name": "witch-profile-1",
+      "model": "google:4@3",
+      "costUsd": 0.06923
+    },
+    {
+      "name": "skeleton-profile-1",
+      "model": "google:4@3",
+      "costUsd": 0.06923
+    },
+    {
+      "name": "rat-profile-1",
+      "model": "google:4@3",
+      "costUsd": 0.06923
+    },
+    {
+      "name": "painted-profile-1",
+      "model": "google:4@3",
+      "costUsd": 0.06923
+    },
+    {
+      "name": "rat-profile-2",
+      "model": "google:4@3",
+      "costUsd": 0.06923,
+      "note": "retry, not used"
+    },
+    {
+      "name": "skeleton-profile-2",
+      "model": "google:4@3",
+      "costUsd": 0.06923,
+      "note": "retry, not used"
+    },
+    {
+      "name": "knight-minimax",
+      "model": "minimax:h3@lite",
+      "costUsd": 0.05
+    },
+    {
+      "name": "knight-vidu",
+      "model": "vidu:3@2",
+      "costUsd": 0.0825
+    },
+    {
+      "name": "fox-minimax",
+      "model": "minimax:h3@lite",
+      "costUsd": 0.05
+    },
+    {
+      "name": "fox-vidu",
+      "model": "vidu:3@2",
+      "costUsd": 0.0825
+    },
+    {
+      "name": "witch-minimax",
+      "model": "minimax:h3@lite",
+      "costUsd": 0.05
+    },
+    {
+      "name": "witch-vidu",
+      "model": "vidu:3@2",
+      "costUsd": 0.0825
+    },
+    {
+      "name": "skeleton-minimax",
+      "model": "minimax:h3@lite",
+      "costUsd": 0.05
+    },
+    {
+      "name": "skeleton-vidu",
+      "model": "vidu:3@2",
+      "costUsd": 0.0825
+    },
+    {
+      "name": "rat-minimax",
+      "model": "minimax:h3@lite",
+      "costUsd": 0.05
+    },
+    {
+      "name": "rat-vidu",
+      "model": "vidu:3@2",
+      "costUsd": 0.0825
+    },
+    {
+      "name": "painted-minimax",
+      "model": "minimax:h3@lite",
+      "costUsd": 0.05
+    },
+    {
+      "name": "painted-vidu",
+      "model": "vidu:3@2",
+      "costUsd": 0.0825
+    }
+  ],
+  "summary": [
+    {
+      "name": "knight",
+      "pass": false,
+      "autoPass": true,
+      "reasons": [
+        "the body does not take a step; the motion is a weapon bob"
+      ],
+      "model": "vidu:3@2"
+    },
+    {
+      "name": "fox",
+      "pass": false,
+      "autoPass": false,
+      "reasons": [
+        "no full step cycle"
+      ],
+      "model": "vidu:3@2"
+    },
+    {
+      "name": "witch",
+      "pass": true,
+      "autoPass": true,
+      "reasons": [],
+      "model": "vidu:3@2"
+    },
+    {
+      "name": "painted",
+      "pass": false,
+      "autoPass": false,
+      "reasons": [
+        "green rim 2"
+      ],
+      "model": "minimax:h3@lite"
+    },
+    {
+      "name": "rat",
+      "pass": false,
+      "autoPass": true,
+      "reasons": [
+        "the profile added a sword and wings that are not on the source"
+      ],
+      "model": "minimax:h3@lite"
+    },
+    {
+      "name": "skeleton",
+      "pass": false,
+      "autoPass": true,
+      "reasons": [
+        "the profile added a bone tail that is not on the source"
+      ],
+      "model": "vidu:3@2"
+    }
+  ]
+}

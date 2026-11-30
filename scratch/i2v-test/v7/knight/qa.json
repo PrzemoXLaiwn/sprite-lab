@@ -1,0 +1,10 @@
+{
+  "name": "knight",
+  "pass": false,
+  "autoPass": true,
+  "reasons": [
+    "the body does not take a step; the motion is a weapon bob"
+  ],
+  "model": "vidu:3@2",
+  "seen": "MiniMax swings the sword and turns. Vidu stays in profile and barely moves the feet. The foot-span check called both a walk."
+}

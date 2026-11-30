@@ -173,10 +173,13 @@ def identity(profile: Path, source: Path) -> dict:
     y0, y1 = int(ys.min()), int(ys.max())
     band = mask[y0 + int(h * 0.15):y0 + int(h * 0.42)]
     cols = np.where(band.any(0))[0]
-    center = (xs.min() + xs.max()) / 2
     flip = False
+    # Flip only when the head band reaches the left edge and stops well short of the right.
+    # A shield or tail behind a right-facing character must not count as a left face.
     if len(cols):
-        flip = (center - cols[0]) > (cols[-1] - center) + w * 0.06
+        reaches_left = int(cols[0]) <= int(w * 0.08)
+        reaches_right = int(cols[-1]) >= int(w * 0.92)
+        flip = reaches_left and not reaches_right
     ok = novel <= 0.045 and extra <= 0.2 and h > 20
     reason = []
     if novel > 0.045:
@@ -243,69 +246,95 @@ def paw_fold(alpha: np.ndarray) -> float | None:
 
 
 def prop_clips(rgb: np.ndarray, alpha: np.ndarray) -> bool:
-    """A thin object whose pixels sit inside the torso, not just in the hand."""
+    """A separate object sitting inside the torso. Outlines and a held weapon do not count."""
+    del rgb
     mask = alpha > 0
     labeled, count = ndimage.label(mask)
-    if count == 0:
+    if count < 2:
         return False
     sizes = [(int(ndimage.sum(mask, labeled, i)), i) for i in range(1, count + 1)]
-    body_label = max(sizes)[1]
-    body = labeled == body_label
-    eroded = ndimage.binary_erosion(body, iterations=3)
-    if int(eroded.sum()) < 30:
+    body = labeled == max(sizes)[1]
+    eroded = ndimage.binary_erosion(body, iterations=4)
+    if int(eroded.sum()) < 40:
         return False
-    # Thin parts of the same silhouette: pixels with few neighbours in a 5px ring.
-    # A staff drawn across the chest is a run of pixels that are inside the eroded torso
-    # and much darker or a different hue than the surrounding body.
-    r, g, b = [rgb[:, :, i].astype(np.int16) for i in range(3)]
-    luma = (0.3 * r + 0.5 * g + 0.2 * b)
-    local = ndimage.uniform_filter(luma.astype(np.float32), size=7)
-    contrast = np.abs(luma - local) > 35
-    inside = eroded & contrast & mask
-    return int(inside.sum()) > max(40, int(eroded.sum()) * 0.04)
+    for size, label in sizes:
+        if label == max(sizes)[1] or size < 25:
+            continue
+        ys, xs = np.where(labeled == label)
+        if eroded[int(ys.mean()), int(xs.mean())]:
+            return True
+    return False
+
+
+def foot_span(alpha: np.ndarray) -> float:
+    """How far apart the feet are. Wide at a plant, narrow when one foot passes."""
+    mask = alpha > 0
+    ys, xs = np.where(mask)
+    if len(xs) < 30:
+        return 0.0
+    y0, y1 = int(ys.min()), int(ys.max())
+    height = max(1, y1 - y0)
+    foot = mask[y1 - max(2, int(height * 0.10)):y1 + 1]
+    cols = np.where(foot.any(0))[0]
+    if len(cols) < 2:
+        return 0.0
+    return float(cols[-1] - cols[0])
 
 
 def choose_cycle(alphas: list[np.ndarray]) -> tuple[list[int], dict]:
-    seps = []
-    folds = []
-    for alpha in alphas:
-        pair = foot_pairs(alpha)
-        seps.append(0.0 if pair is None else pair[1] - pair[0])
-        fold = paw_fold(alpha)
-        folds.append(0.0 if fold is None else fold)
-    sep = np.array(seps, np.float32)
-    if len(sep) < 12 or float(sep.max()) < 8:
-        keep = [i for i, f in enumerate(folds) if f >= 0]
-        picked = keep[:12] if len(keep) >= 8 else list(range(min(12, len(sep))))
-        return picked, {"found": False, "reason": "feet do not separate into a step"}
-    # Peaks are planted strides. A full cycle is peak, pass, peak, pass.
-    thresh = max(8.0, float(np.percentile(sep, 70)))
-    peaks = [i for i in range(1, len(sep) - 1) if sep[i] >= thresh and sep[i] >= sep[i - 1] and sep[i] >= sep[i + 1]]
-    window = list(range(len(sep)))
+    spans = np.array([foot_span(a) for a in alphas], np.float32)
+    folds = np.array([paw_fold(a) or 0.0 for a in alphas], np.float32)
+    if len(spans) < 12 or float(np.ptp(spans)) < 8:
+        return list(range(min(12, len(spans)))), {"found": False, "reason": "feet do not separate into a step", "separation": round(float(np.ptp(spans)) if len(spans) else 0, 1)}
+    smooth = np.convolve(spans, np.ones(5) / 5, mode="same")
+    span = float(np.ptp(smooth))
+    height = float(np.percentile(smooth, 80))
+    peaks = []
+    for i in range(2, len(smooth) - 2):
+        if smooth[i] < height or smooth[i] < smooth[i - 1] or smooth[i] < smooth[i + 1]:
+            continue
+        if peaks and i - peaks[-1] < 8:
+            if smooth[i] > smooth[peaks[-1]]:
+                peaks[-1] = i
+            continue
+        if peaks and float(smooth[peaks[-1]:i + 1].min()) > smooth[peaks[-1]] - span * 0.25:
+            continue
+        peaks.append(i)
+    window = list(range(len(spans)))
     if len(peaks) >= 3:
         window = list(range(peaks[0], peaks[2] + 1))
     elif len(peaks) >= 2:
         window = list(range(peaks[0], peaks[1] + 1))
-    clean = [i for i in window if folds[i] >= 0]
+    # A folded paw is an outlier, not a whole clip whose feet point a little back.
+    median = float(np.median(folds))
+    bad = {i for i, f in enumerate(folds) if f < median - 8 and f < 0}
+    clean = [i for i in window if i not in bad]
     if len(clean) < 8:
         clean = window
-    picked = [clean[int(round(k * (len(clean) - 1) / 11))] for k in range(min(12, len(clean)))]
-    # Direction: a right-facing walk plants and the front foot then moves left.
-    order = picked
+    count = min(12, len(clean))
+    picked = [clean[int(round(k * (len(clean) - 1) / max(1, count - 1)))] for k in range(count)]
+    # Right-facing: after a plant the front foot moves left. A positive slide is a moonwalk.
     fronts = []
-    for i in order:
-        pair = foot_pairs(alphas[i])
-        fronts.append(0.0 if pair is None else pair[1])
-    slides = [fronts[i] - fronts[i - 1] for i in range(1, len(fronts)) if abs(fronts[i] - fronts[i - 1]) < max(12, float(np.ptp(fronts)) * 0.35)]
-    reversed_order = bool(slides) and float(np.sum(slides)) > 0
+    for i in picked:
+        mask = alphas[i] > 0
+        ys, xs = np.where(mask)
+        if len(xs) == 0:
+            fronts.append(0.0)
+            continue
+        y1 = int(ys.max())
+        foot = np.where(mask[max(0, y1 - 4):y1 + 1].any(0))[0]
+        fronts.append(float(foot[-1]) if len(foot) else 0.0)
+    slides = [fronts[i] - fronts[i - 1] for i in range(1, len(fronts))]
+    reversed_order = bool(slides) and float(np.sum(slides)) > 0 and float(np.mean(np.abs(slides))) > 1
     if reversed_order:
-        order = list(reversed(order))
-    return order, {
-        "found": len(peaks) >= 2,
-        "peaks": peaks[:6],
-        "separation": round(float(sep.max() - sep.min()), 1),
+        picked = list(reversed(picked))
+    return picked, {
+        "found": len(peaks) >= 2 and span >= 12,
+        "peaks": peaks[:8],
+        "separation": round(span, 1),
+        "ratio": round(span / max(1.0, float(np.median(smooth))), 3),
         "reversed": reversed_order,
-        "droppedFolds": [i for i, f in enumerate(folds) if f < 0],
+        "droppedFolds": sorted(bad),
     }
 
 
@@ -356,7 +385,7 @@ def render(name: str, model: str, video: Path, source: Path, alphas_index: list[
             rgb = arr[:, :, :3]
         alpha = pp.hard_alpha(arr[:, :, 3])
         pre = np.dstack([rgb, alpha])
-        rgba = pp.clean_rim(pre, passes=3)
+        rgba = pp.clean_rim(pre, passes=4)
         after = pp.qa_rim(rgba[:, :, :3], rgba[:, :, 3])
         if prop_clips(rgba[:, :, :3], rgba[:, :, 3]):
             clips += 1
@@ -397,7 +426,7 @@ def verdict(qa: list, cycle: dict, clips: int) -> dict:
         reasons.append(f"light rim {light}")
     if not cycle.get("found"):
         reasons.append(cycle.get("reason", "no full step cycle"))
-    if cycle.get("separation", 0) < 10:
+    if cycle.get("ratio", 1) < 0.18:
         reasons.append("shuffle, feet barely separate")
     if clips > 2:
         reasons.append(f"held item crosses the body on {clips} frames")
