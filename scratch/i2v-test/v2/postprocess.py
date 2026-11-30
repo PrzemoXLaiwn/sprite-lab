@@ -351,6 +351,205 @@ def dist_pair(thumbs: list[np.ndarray], a: int, b: int) -> float:
     return float(np.abs(thumbs[a] - thumbs[b]).mean())
 
 
+def greenish_mask(rgb: np.ndarray) -> np.ndarray:
+    r = rgb[:, :, 0].astype(np.int16)
+    g = rgb[:, :, 1].astype(np.int16)
+    b = rgb[:, :, 2].astype(np.int16)
+    return (g > r + 20) & (g > b + 20)
+
+
+def luma_of(rgb: np.ndarray) -> np.ndarray:
+    x = rgb.astype(np.float32)
+    return 0.299 * x[:, :, 0] + 0.587 * x[:, :, 1] + 0.114 * x[:, :, 2]
+
+
+def hard_alpha(alpha: np.ndarray) -> np.ndarray:
+    return np.where(alpha >= 128, np.uint8(255), np.uint8(0))
+
+
+def color_from_mask(rgb: np.ndarray, mask: np.ndarray, radius: int = 8) -> np.ndarray:
+    """Nearest colour that sits on `mask`, searching outward up to `radius`."""
+    h, w = mask.shape
+    best_d = np.full((h, w), 999, np.int16)
+    best = rgb.copy()
+    for dy in range(-radius, radius + 1):
+        for dx in range(-radius, radius + 1):
+            if dx == 0 and dy == 0:
+                continue
+            dist = abs(dx) + abs(dy)
+            if dist > radius:
+                continue
+            y0, x0 = max(0, dy), max(0, dx)
+            sy0, sx0 = max(0, -dy), max(0, -dx)
+            hh = min(h - y0, h - sy0)
+            ww = min(w - x0, w - sx0)
+            src = mask[sy0:sy0 + hh, sx0:sx0 + ww]
+            closer = src & (dist < best_d[y0:y0 + hh, x0:x0 + ww])
+            best_d[y0:y0 + hh, x0:x0 + ww] = np.where(closer, dist, best_d[y0:y0 + hh, x0:x0 + ww])
+            best[y0:y0 + hh, x0:x0 + ww] = np.where(closer[:, :, None], rgb[sy0:sy0 + hh, sx0:sx0 + ww], best[y0:y0 + hh, x0:x0 + ww])
+    return best
+
+
+def rings(alpha: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    ring1 = touches_transparent(alpha)
+    neigh = np.zeros_like(ring1)
+    neigh[:, 1:] |= ring1[:, :-1]
+    neigh[:, :-1] |= ring1[:, 1:]
+    neigh[1:, :] |= ring1[:-1, :]
+    neigh[:-1, :] |= ring1[1:, :]
+    ring2 = (alpha > 0) & neigh & ~ring1
+    return ring1, ring2
+
+
+def clean_rim(rgba: np.ndarray, passes: int = 6) -> np.ndarray:
+    """Peel a green or light halo off the silhouette, then recolour the next pixel in."""
+    rgb = rgba[:, :, :3].copy()
+    alpha = hard_alpha(rgba[:, :, 3])
+    for _ in range(passes):
+        ring1, ring2 = rings(alpha)
+        zone = ring1 | ring2
+        core = (alpha > 0) & ~zone
+        if not core.any() or not zone.any():
+            break
+        inward = color_from_mask(rgb, core, 6)
+        green = greenish_mask(rgb)
+        dist = np.abs(rgb.astype(np.int16) - inward.astype(np.int16)).sum(2)
+        luma = luma_of(rgb)
+        iluma = luma_of(inward)
+        light = (luma > iluma + 28) & (dist > 36)
+        # Outer pixel of a halo is spill. The pixel under it is recoloured so the edge stays solid.
+        kill = ring1 & (green | light)
+        alpha[kill] = 0
+        rgb[kill] = 0
+        recolor = ring2 & (green | light)
+        rgb[recolor] = inward[recolor]
+        if not kill.any() and not recolor.any():
+            break
+    opaque = alpha > 0
+    friends = np.zeros_like(opaque)
+    friends[:, 1:] |= opaque[:, :-1]
+    friends[:, :-1] |= opaque[:, 1:]
+    friends[1:, :] |= opaque[:-1, :]
+    friends[:-1, :] |= opaque[1:, :]
+    alpha[opaque & ~friends] = 0
+    # Last sweep: any green left on the rim goes, and a clearly lighter rim is pulled back to the body.
+    for _ in range(4):
+        ring = touches_transparent(alpha)
+        core = (alpha > 0) & ~ring
+        if not ring.any() or not core.any():
+            break
+        inward = color_from_mask(rgb, core, 8)
+        green = ring & greenish_mask(rgb)
+        gap = luma_of(rgb) - luma_of(inward)
+        light = ring & ~green & (gap > 52)
+        alpha[green] = 0
+        rgb[green] = 0
+        rgb[light] = inward[light]
+        if not green.any() and int(light.sum()) <= 4:
+            break
+    rgb[alpha == 0] = 0
+    return np.dstack([rgb, alpha])
+
+
+def qa_rim(rgb: np.ndarray, alpha: np.ndarray) -> tuple[int, int]:
+    """Greenish rim pixels, and rim pixels clearly lighter than the body inside them."""
+    ring1 = touches_transparent(alpha)
+    core = (alpha > 0) & ~ring1
+    if not ring1.any() or not core.any():
+        return 0, 0
+    inward = color_from_mask(rgb, core, 6)
+    green = ring1 & greenish_mask(rgb)
+    light = ring1 & ~green & (luma_of(rgb) > luma_of(inward) + 52)
+    return int(green.sum()), int(light.sum())
+
+
+def measure_pose(alpha: np.ndarray) -> tuple[float, float, float, float, float, float] | None:
+    """Torso x, head x, left-foot x, right-foot x, left-foot y, right-foot y."""
+    box = content_box(alpha)
+    if box is None:
+        return None
+    x0, y0, x1, y1 = box
+    span = max(1, y1 - y0)
+    t0 = y0 + int(span * 0.22)
+    t1 = y0 + int(span * 0.62)
+    region = alpha[t0:t1 + 1, x0:x1 + 1] > 0
+    xs = np.where(region)[1]
+    torso = float(xs.mean() + x0) if len(xs) else (x0 + x1) / 2
+    h1 = y0 + int(span * 0.30)
+    head_r = alpha[y0:h1 + 1, x0:x1 + 1] > 0
+    hxs = np.where(head_r)[1]
+    head = float(hxs.mean() + x0) if len(hxs) else torso
+    f0 = y0 + int(span * 0.70)
+    feet = alpha[f0:y1 + 1, :] > 0
+    fys, fxs = np.where(feet)
+    if len(fxs) < 4:
+        return torso, head, torso, torso, float(y1), float(y1)
+    left = fxs < torso
+    right = ~left
+
+    def side(sel: np.ndarray) -> tuple[float, float]:
+        if int(sel.sum()) < 3:
+            return torso, float(y1)
+        return float(np.median(fxs[sel])), float(np.median(fys[sel]))
+
+    left_x, left_y = side(left)
+    right_x, right_y = side(right)
+    return torso, head, left_x, right_x, left_y, right_y
+
+
+def facing_sign(alpha: np.ndarray) -> int:
+    """The head reaches the outer silhouette at mid-height. A tail usually sticks out above that."""
+    box = content_box(alpha)
+    if box is None:
+        return 1
+    x0, y0, x1, y1 = box
+    span = max(1, y1 - y0)
+    ya, yb = y0 + int(span * 0.25), y0 + int(span * 0.55)
+    cols = np.where((alpha[ya:yb + 1] > 0).any(axis=0))[0]
+    if len(cols) == 0:
+        return 1
+    mid_left, mid_right = int(cols[0]), int(cols[-1])
+    gap_right = x1 - mid_right
+    gap_left = mid_left - x0
+    if abs(gap_right - gap_left) < 12:
+        return 0
+    return 1 if gap_right <= gap_left else -1
+
+
+def leg_direction(alphas: list[np.ndarray]) -> dict:
+    """While a foot is down, it should slide opposite the way the body faces."""
+    poses = [measure_pose(a) for a in alphas]
+    votes = [facing_sign(a) for a in alphas if content_box(a)]
+    if not votes or all(v == 0 for v in votes):
+        return {"facing": "unclear", "facingSign": 0, "stanceDelta": 0, "samples": 0, "matchesFacing": None}
+    nonzero = [v for v in votes if v]
+    facing = 1 if sum(nonzero) >= 0 else -1
+    deltas = []
+    for side in (0, 1):
+        xs = []
+        ys = []
+        for p in poses:
+            if not p:
+                continue
+            xs.append(p[2 + side] - p[0])
+            ys.append(p[4 + side])
+        if len(xs) < 6:
+            continue
+        planted = np.array(ys) >= np.percentile(ys, 55)
+        for i in range(1, len(xs)):
+            if planted[i] and planted[i - 1]:
+                deltas.append(xs[i] - xs[i - 1])
+    total = float(np.sum(deltas)) if deltas else 0.0
+    correct = (facing > 0 and total < 0) or (facing < 0 and total > 0)
+    return {
+        "facing": "right" if facing > 0 else "left",
+        "facingSign": facing,
+        "stanceDelta": round(total, 2),
+        "samples": len(deltas),
+        "matchesFacing": bool(correct) if len(deltas) >= 4 else None,
+    }
+
+
 def extract(video: Path, dest: Path) -> list[Path]:
     if dest.exists():
         shutil.rmtree(dest)
@@ -359,34 +558,104 @@ def extract(video: Path, dest: Path) -> list[Path]:
     return sorted(dest.glob("*.png"))
 
 
-def process(name: str, video: Path, source: Path, out: Path) -> dict:
+def rough_alpha(rgb: np.ndarray) -> np.ndarray:
+    screen = near_key(rgb) | (greenish_mask(rgb) & (rgb[:, :, 1].astype(np.int16) > 170))
+    return np.where(screen, np.uint8(0), np.uint8(255))
+
+
+def pose_list(alphas: list[np.ndarray]) -> list:
+    return [measure_pose(a) for a in alphas]
+
+
+def even_phase(idxs: list[int], alphas: list[np.ndarray]) -> list[int]:
+    """Eight frames spread across one cycle of the foot separation."""
+    if len(idxs) <= 8:
+        return idxs
+    seps = []
+    for i in idxs:
+        p = measure_pose(alphas[i])
+        seps.append(0.0 if not p else p[3] - p[2])
+    seps_a = np.array(seps, np.float32)
+    if float(seps_a.std()) < 1.5:
+        picks = [idxs[int(round(k * (len(idxs) - 1) / 7))] for k in range(8)]
+    else:
+        # Walk the signal and take a sample each time it crosses the next phase bin.
+        lo, hi = float(seps_a.min()), float(seps_a.max())
+        targets = [lo + (hi - lo) * k / 7 for k in range(8)]
+        used = set()
+        picks = []
+        for target in targets:
+            order = np.argsort(np.abs(seps_a - target))
+            for j in order:
+                if int(j) not in used:
+                    used.add(int(j))
+                    picks.append(idxs[int(j)])
+                    break
+        order_in_cycle = {frame: n for n, frame in enumerate(idxs)}
+        picks = sorted(set(picks), key=lambda frame: order_in_cycle[frame])
+    uniq = []
+    for p in picks:
+        if p not in uniq:
+            uniq.append(p)
+    return uniq[:8]
+
+
+def lock_shifts(frames: list[np.ndarray]) -> list[tuple[int, int]]:
+    """One ground line and one torso x for the whole loop."""
+    poses = [measure_pose(f[:, :, 3]) for f in frames]
+    torsos = [p[0] for p in poses if p]
+    grounds = [max(p[4], p[5]) for p in poses if p]
+    target_x = float(np.median(torsos))
+    target_y = float(np.median(grounds))
+    shifts = []
+    for p in poses:
+        if not p:
+            shifts.append((0, 0))
+            continue
+        shifts.append((int(round(target_x - p[0])), int(round(target_y - max(p[4], p[5])))))
+    return shifts
+
+
+def process(name: str, video: Path, source: Path, out: Path, no_reverse: bool = False) -> dict:
     print(f"[{name}] load", flush=True)
     src = load_rgba(source)
     pixel, scale, colors = pixel_scale(src)
-    print(f"[{name}] style pixel={pixel} scale={scale} colors={len(colors)}", flush=True)
     palette = palette_for(src, pixel, colors)
-    print(f"[{name}] palette {len(palette)}", flush=True)
+    print(f"[{name}] style pixel={pixel} scale={scale} palette={len(palette)}", flush=True)
     paths = extract(video, Path("/tmp/i2v/extract") / name)
-    print(f"[{name}] frames {len(paths)}", flush=True)
     rgbs = [np.array(Image.open(p).convert("RGB")) for p in paths]
-    idxs, loop = choose_loop(rgbs)
-    print(f"[{name}] loop {loop}", flush=True)
+    alphas = [rough_alpha(rgb) for rgb in rgbs]
+    base_idxs, loop = choose_loop(rgbs)
+    # Rebuild the cycle as every frame up to the cut, then test leg direction on a dense sample.
+    cut = int(loop["cut"])
+    cycle = list(range(0, max(cut, 8)))
+    dense = [cycle[int(round(k * (len(cycle) - 1) / 23))] for k in range(24)]
+    direction = leg_direction([alphas[i] for i in dense])
+    reversed_order = direction.get("matchesFacing") is False and not no_reverse
+    if no_reverse:
+        direction = {**direction, "reversed": False, "override": "kept original order"}
+    if reversed_order:
+        dense = [dense[0]] + dense[:0:-1]
+        direction = {**direction, "reversed": True, "matchesFacing": True}
+    else:
+        direction = {**direction, "reversed": False}
+    picked = [dense[int(round(k * (len(dense) - 1) / 7))] for k in range(8)]
+    if len(picked) < 8:
+        picked = (base_idxs[:1] + base_idxs[:0:-1]) if reversed_order else base_idxs
+    print(f"[{name}] loop cut={cut} reversed={reversed_order} facing={direction.get('facing')} delta={direction.get('stanceDelta')} frames={picked}", flush=True)
+
     keyed = []
-    before = []
-    for i in idxs:
-        rgba, pre = key_frame(rgbs[i], palette, pixel)
+    for i in picked:
+        rgb = rgbs[i]
+        alpha = np.where(near_key(rgb), np.uint8(0), np.uint8(255))
+        rgba = clean_rim(np.dstack([rgb, alpha]))
         keyed.append(rgba)
-        before.append(pre)
+    shifts = lock_shifts(keyed)
     boxes = [content_box(f[:, :, 3]) for f in keyed]
     if any(b is None for b in boxes):
         raise SystemExit(f"{name}: a frame keyed to nothing")
     boxes_t = [b for b in boxes if b is not None]
-    cxs = [centroid_x(f[:, :, 3], b) for f, b in zip(keyed, boxes_t)]
-    bottoms = [b[3] for b in boxes_t]
-    target_x = float(np.median(cxs))
-    target_b = float(np.median(bottoms))
-    shifts = [(int(round(target_x - cx)), int(round(target_b - btm))) for cx, btm in zip(cxs, bottoms)]
-    pad = 4
+    pad = 3
     minx = min(b[0] + dx for b, (dx, _) in zip(boxes_t, shifts)) - pad
     miny = min(b[1] + dy for b, (_, dy) in zip(boxes_t, shifts)) - pad
     maxx = max(b[2] + dx for b, (dx, _) in zip(boxes_t, shifts)) + pad
@@ -396,61 +665,61 @@ def process(name: str, video: Path, source: Path, out: Path) -> dict:
     for rgba, (dx, dy) in zip(keyed, shifts):
         canvas = np.zeros((ch, cw, 4), np.uint8)
         h, w = rgba.shape[:2]
-        x = dx - minx
-        y = dy - miny
-        # paste within bounds
+        x, y = dx - minx, dy - miny
         sx0, sy0 = max(0, -x), max(0, -y)
         sx1, sy1 = min(w, cw - x), min(h, ch - y)
         canvas[y + sy0:y + sy1, x + sx0:x + sx1] = rgba[sy0:sy1, sx0:sx1]
         placed.append(canvas)
+
     src_box = content_box(src[:, :, 3])
     src_h = (src_box[3] - src_box[1] + 1) / scale if src_box else placed[0].shape[0]
     vid_h = float(np.median([b[3] - b[1] + 1 for b in boxes_t]))
     if pixel:
-        out_h = max(8, int(round(src_h * (ch / vid_h))))
+        out_h = max(8, int(round(src_h * (ch / max(vid_h, 1)))))
         out_w = max(8, int(round(cw * out_h / ch)))
-        final = []
-        for canvas in placed:
-            im = Image.fromarray(canvas, "RGBA").resize((out_w, out_h), Image.Resampling.NEAREST)
+    else:
+        out_h, out_w = ch, cw
+    final = []
+    qa_before = []
+    qa_after = []
+    for canvas in placed:
+        im = Image.fromarray(canvas, "RGBA")
+        if pixel:
+            im = im.resize((out_w, out_h), Image.Resampling.NEAREST)
             arr = np.array(im)
             rgb = nearest(arr[:, :, :3], palette)
-            alpha = np.where(arr[:, :, 3] >= 128, 255, 0).astype(np.uint8)
-            rgb[alpha == 0] = 0
-            opaque = alpha > 0
-            friends = np.zeros_like(opaque)
-            friends[:, 1:] |= opaque[:, :-1]
-            friends[:, :-1] |= opaque[:, 1:]
-            friends[1:, :] |= opaque[:-1, :]
-            friends[:-1, :] |= opaque[1:, :]
-            alpha[opaque & ~friends] = 0
-            final.append(np.dstack([rgb, alpha]))
-    else:
-        final = []
-        for canvas in placed:
-            im = Image.fromarray(canvas[:, :, :3], "RGB").filter(ImageFilter.UnsharpMask(radius=1.4, percent=170, threshold=2))
-            rgb = np.array(im)
-            alpha = np.where(canvas[:, :, 3] >= 128, 255, 0).astype(np.uint8)
-            final.append(np.dstack([rgb, alpha]))
-    counts_before = []
-    counts_after = []
-    fixed = []
-    for frame, pre in zip(final, before):
-        pre_final = qa_count(frame[:, :, :3], frame[:, :, 3], palette)
-        cur = frame
-        after = pre_final
-        if after > QA_THRESHOLD:
-            cur = fix_offenders(cur, palette)
-            after = qa_count(cur[:, :, :3], cur[:, :, 3], palette)
-        counts_before.append(int(pre_final))
-        counts_after.append(int(after))
-        fixed.append(cur)
-        _ = pre
+            alpha = hard_alpha(arr[:, :, 3])
+            rgba = clean_rim(np.dstack([rgb, alpha]), passes=4)
+        else:
+            sharp = im.filter(ImageFilter.UnsharpMask(radius=1.2, percent=140, threshold=2))
+            rgb = np.array(sharp)
+            alpha = hard_alpha(np.array(im)[:, :, 3])
+            rgba = clean_rim(np.dstack([rgb, alpha]), passes=6)
+        before = qa_rim(rgba[:, :, :3], rgba[:, :, 3])
+        # One more peel if any green remains, or more than 4 light rim pixels.
+        if before[0] > 0 or before[1] > 4:
+            rgba = clean_rim(rgba, passes=4)
+        after = qa_rim(rgba[:, :, :3], rgba[:, :, 3])
+        qa_before.append(list(before))
+        qa_after.append(list(after))
+        final.append(rgba)
+
     out.mkdir(parents=True, exist_ok=True)
     frames_dir = out / "frames"
+    zoom_dir = out / "qa_zoom"
     frames_dir.mkdir(exist_ok=True)
-    images = [Image.fromarray(f, "RGBA") for f in fixed]
+    zoom_dir.mkdir(exist_ok=True)
+    images = [Image.fromarray(f, "RGBA") for f in final]
+    dark = (19, 26, 49)
+    magenta = (255, 0, 255)
     for i, im in enumerate(images):
         im.save(frames_dir / f"{i:02d}.png")
+        zw, zh = im.width * 4, im.height * 4
+        big = im.resize((zw, zh), Image.Resampling.NEAREST)
+        for label, color in (("dark", dark), ("magenta", magenta)):
+            plate = Image.new("RGB", (zw, zh), color)
+            plate.paste(big, (0, 0), big)
+            plate.save(zoom_dir / f"{i:02d}-{label}.png")
     fw, fh = images[0].size
     sheet = Image.new("RGBA", (fw * len(images), fh), (0, 0, 0, 0))
     for i, im in enumerate(images):
@@ -465,17 +734,17 @@ def process(name: str, video: Path, source: Path, out: Path) -> dict:
         "name": name,
         "pixelArt": pixel,
         "pixelScale": scale,
-        "palette": int(len(palette)) if pixel else None,
         "frameSize": [fw, fh],
-        "loop": loop,
+        "loop": {**loop, "picked": picked, "reversed": reversed_order},
+        "legs": direction,
         "shifts": shifts,
-        "qaThreshold": QA_THRESHOLD,
-        "qaBefore": counts_before,
-        "qaAfter": counts_after,
-        "qaPass": all(c <= QA_THRESHOLD for c in counts_after),
+        "qaRule": "rim pixels: 0 greenish, <=4 lighter than the inward pixel",
+        "qaBefore": qa_before,
+        "qaAfter": qa_after,
+        "qaPass": all(g == 0 and light <= 4 for g, light in qa_after),
     }
     (out / "qa.json").write_text(json.dumps(report, indent=2))
-    print(json.dumps(report))
+    print(json.dumps(report), flush=True)
     return report
 
 
@@ -510,11 +779,12 @@ def main() -> None:
     p.add_argument("--source")
     p.add_argument("--out")
     p.add_argument("--grid", type=Path)
+    p.add_argument("--no-reverse", action="store_true")
     args = p.parse_args()
     if args.grid:
         grid(args.grid)
         return
-    process(args.name, Path(args.video), Path(args.source), Path(args.out))
+    process(args.name, Path(args.video), Path(args.source), Path(args.out), no_reverse=args.no_reverse)
 
 
 if __name__ == "__main__":
