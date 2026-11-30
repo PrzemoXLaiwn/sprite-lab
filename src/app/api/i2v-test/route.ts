@@ -162,7 +162,7 @@ async function greenStill(png: Buffer, canvasW: number, canvasH: number): Promis
     }
   }
   const target = Math.round(Math.min(canvasW, canvasH) * 0.78);
-  const scale = Math.max(1, target / Math.max(cw, ch));
+  const scale = target / Math.max(cw, ch);
   const sw = Math.max(2, Math.round(cw * scale));
   const sh = Math.max(2, Math.round(ch * scale));
   const scaled = await sharp(rgba, { raw: { width: cw, height: ch, channels: 4 } })
