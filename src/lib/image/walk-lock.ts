@@ -151,9 +151,22 @@ export function mirrorFrame(frame: Frame): Frame {
 }
 
 /**
- * Direction order is front, right, back, left. Frame 4 is the mirror of frame 2.
- * A generated left view is discarded.
+ * Build front, right, back, left. The reference fills the facing it already
+ * has. Left is a copy of right here and {@link withMirroredLeft} flips it.
  */
+export function placeCardinalViews(facing: "front" | "right" | "back" | "left", reference: Frame, generatedViews: ("front" | "right" | "back" | "left")[], generated: Frame[]): Frame[] | null {
+  const order = ["front", "right", "back", "left"] as const;
+  const byView = new Map<string, Frame>();
+  if (facing === "left") byView.set("right", mirrorFrame(reference));
+  else byView.set(facing, reference);
+  generatedViews.forEach((view, i) => { if (generated[i]) byView.set(view, generated[i]); });
+  const right = byView.get("right");
+  if (!right) return null;
+  const ordered = order.map((view) => (view === "left" ? right : byView.get(view)));
+  if (ordered.some((f) => !f)) return null;
+  return ordered as Frame[];
+}
+
 export function withMirroredLeft(frames: Frame[]): Frame[] {
   if (frames.length < 4 || !frames[1]) return frames;
   const out = frames.slice();

@@ -47,6 +47,7 @@ vi.mock("@/lib/image/animation", () => {
 });
 
 import { makeAnimation, makeRotation, normalizeViewHeights, viewsLookRight } from "./animation-service";
+import { mirrorFrame, placeCardinalViews, withMirroredLeft } from "@/lib/image/walk-lock";
 import { AnimationQualityError } from "@/lib/image/animation-qa";
 import { AnimationTimeBudgetError, workDeadline } from "./animation-budget";
 import { ROTATIONS } from "@/config/animations";
@@ -216,6 +217,19 @@ describe("makeAnimation time budget (smooth, 6 frames)", () => {
     // Every view collapsed to a thin torso, against a wide side-on reference.
     expect(viewsLookRight([box(24, 100), box(28, 100), box(22, 100), box(26, 100)], 4, 1.5)).toBe(false);
     expect(viewsLookRight([box(40), box(180), box(50), box(190)], 4, 1.5)).toBe(true);
+    // e97f214: a side-view cat, and the model only drew front and back (the
+    // profile is the original, the left view is mirrored). Different heights,
+    // neither as wide as the reference. That pair must be kept.
+    const side = { data: Buffer.alloc(48 * 24 * 4), width: 48, height: 24 };
+    side.data[0] = 9;
+    const front = { data: Buffer.alloc(20 * 40 * 4), width: 20, height: 40 };
+    const back = { data: Buffer.alloc(22 * 30 * 4), width: 22, height: 30 };
+    expect(viewsLookRight([front, back], 2, side.width / side.height, false)).toBe(true);
+    const placed = placeCardinalViews("right", side, ["front", "back"], [front, back]);
+    const sheet = withMirroredLeft(placed!);
+    expect(sheet.map((f) => f.width)).toEqual([20, 48, 22, 48]);
+    expect(Buffer.compare(sheet[3].data, mirrorFrame(sheet[1]).data)).toBe(0);
+    expect(sheet[3].data[(48 - 1) * 4]).toBe(9);
   });
 
   it("does not ship a sheet with two characters in a frame or the wrong frame count", async () => {

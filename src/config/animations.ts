@@ -366,8 +366,8 @@ const EFFECT: AnimationPreset[] = [
   { id: "travel", label: "Projectile", anchor: "center", loop: true, frames: 4, motion: "Projectile in flight: the effect streaks forward with a flickering tail and trailing particles" },
 ];
 
-/** The motions a game needs on the first screen: idle, walk, run, attack, jump, hurt, death, turnaround. */
-const GAME_PRESET_ORDER = ["idle", "walk", "run", "attack", "jump", "hurt", "death", "turnaround"] as const;
+/** Motions on the first screen. Turnaround is the Directions card, not a second button that selects the same sheet. */
+const GAME_PRESET_ORDER = ["idle", "walk", "run", "attack", "jump", "hurt", "death"] as const;
 
 export function gamePresetsFor(categoryId: string | null | undefined): AnimationPreset[] {
   const cat = (categoryId ?? "").toUpperCase();

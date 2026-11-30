@@ -43,8 +43,8 @@ describe("animation prompt scale lock", () => {
     expect(pounce).not.toMatch(/previous sheet was rejected/);
   });
 
-  it("puts walk, attack and turnaround on the first screen for a creature", () => {
-    expect(gamePresetsFor("CREATURES").map((p) => p.id)).toEqual(["idle", "walk", "run", "attack", "jump", "hurt", "death", "turnaround"]);
+  it("puts walk and attack on the first screen, and leaves turnaround to the directions card", () => {
+    expect(gamePresetsFor("CREATURES").map((p) => p.id)).toEqual(["idle", "walk", "run", "attack", "jump", "hurt", "death"]);
     expect(gamePresetsFor("CREATURES").find((p) => p.id === "walk")?.label).toBe("Walk");
     expect(gamePresetsFor("WEAPONS")).toEqual([]);
   });

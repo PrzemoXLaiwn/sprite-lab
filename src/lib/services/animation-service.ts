@@ -55,7 +55,7 @@ import {
   type ScaleMode,
 } from "@/lib/image/animation-qa";
 import { hasHorizontalSeam, quadrupedGaitAlternates, walkRowFrozen, walkRowScore } from "@/lib/image/walk-check";
-import { contentBox, cutoutFromWhite, dropDuplicateView, dropLightExtra, isSameProfile, matchCharacterHeight, mirrorFrame, withMirroredLeft } from "@/lib/image/walk-lock";
+import { contentBox, cutoutFromWhite, dropDuplicateView, dropLightExtra, isSameProfile, matchCharacterHeight, placeCardinalViews, withMirroredLeft } from "@/lib/image/walk-lock";
 import { canSpend } from "@/lib/billing/ledger";
 import {
   AnimationTimeBudgetError,
@@ -326,7 +326,11 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
   const frontSlot = generatedViews.indexOf("front");
   const acceptable = (frames: Frame[]) => {
     if (r.kind !== "views") return framesLookRight(frames, expected);
-    if (!viewsLookRight(frames, expected, aspect)) return false;
+    // Front and back are generated without the side profile, so they will not
+    // match a wide reference. Requiring that match rejected both passes on
+    // e97f214 (2/2, "uneven size") for a sheet that was only those two views.
+    const silhouetteRequired = !(refCutout && (facing === "right" || facing === "left"));
+    if (!viewsLookRight(frames, expected, aspect, silhouetteRequired)) return false;
     if (framesMeasurable(frames) && multiSubjectIndexes(frames).length > 0) return false;
     // The front cell must not be a second copy of the side-view reference.
     if (refCutout && frontSlot >= 0 && frames[frontSlot] && isSameProfile(refCutout, frames[frontSlot])) return false;
@@ -392,13 +396,8 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
   if (refCutout) {
     const kept = dropLightExtra(views, generatedViews.length);
     if (kept.length !== generatedViews.length) throw new Error(`direction views: ${kept.length} figures, wanted ${generatedViews.length}`);
-    const byView = new Map<CardinalView, Frame>();
-    if (facing === "left") byView.set("right", mirrorFrame(refCutout));
-    else byView.set(facing, refCutout);
-    generatedViews.forEach((view, i) => byView.set(view, kept[i]));
-    const right = byView.get("right");
-    if (!right) throw new Error("direction views: no right profile");
-    const ordered = CARDINAL_VIEWS.map((view) => (view === "left" ? right : byView.get(view)!));
+    const ordered = placeCardinalViews(facing, refCutout, generatedViews, kept);
+    if (!ordered) throw new Error("direction views: no right profile");
     const refH = contentBox(refCutout)?.h;
     views = withMirroredLeft(await matchCharacterHeight(ordered, input.pixel, refH));
   } else if (r.kind === "views") {
@@ -589,19 +588,24 @@ function viewRejectReason(frames: Frame[], expected: number): string {
  * of the set and only a real sliver (under a fifth of the wide views) fails.
  * A half figure is still rejected: too short, or a cut through solid pixels.
  */
-export function viewsLookRight(frames: Frame[], expected: number, referenceAspect = 0): boolean {
+export function viewsLookRight(frames: Frame[], expected: number, referenceAspect = 0, requireReferenceSilhouette = true): boolean {
   if (frames.length !== expected) return false;
   const sorted = (xs: number[]) => [...xs].sort((a, b) => a - b);
   const heights = sorted(frames.map((f) => f.height));
   const widths = sorted(frames.map((f) => f.width));
-  const upperH = heights[Math.floor(heights.length / 2)];
+  // Two generated views (front and back) use the taller one with a looser
+  // band. With two numbers the old "median" was the taller frame, so a back
+  // view at 75% of the front was refused as uneven.
+  const heightRef = heights.length === 2 ? heights[1] : heights[Math.floor(heights.length / 2)];
+  const heightRatio = heights.length === 2 ? 0.55 : 0.8;
   const upperW = widths[Math.floor(widths.length / 2)];
   const lowerW = widths[Math.floor((widths.length - 1) / 2)];
-  const sized = frames.every((f) => f.height >= upperH * 0.8 && f.width >= upperW * 0.18 && f.width >= lowerW * 0.4 && f.width / Math.max(1, f.height) >= 0.2 && !isSlicedFrame(f));
+  const sized = frames.every((f) => f.height >= heightRef * heightRatio && f.width >= upperW * 0.18 && f.width >= lowerW * 0.4 && f.width / Math.max(1, f.height) >= 0.2 && !isSlicedFrame(f));
   if (!sized) return false;
-  // A turnaround whose every view is a thin torso does not match a wide reference
-  // (a side-on cat). At least one view has to keep that silhouette.
-  if (!(referenceAspect > 0.15)) return true;
+  // A full sheet whose every view is a thin torso does not match a wide
+  // reference. Skipped when the side profile is the original sprite and is
+  // not in this generated pair.
+  if (!requireReferenceSilhouette || !(referenceAspect > 0.15)) return true;
   return frames.some((f) => {
     const aspect = f.width / Math.max(1, f.height);
     return aspect > referenceAspect * 0.5 && aspect < referenceAspect * 1.85;

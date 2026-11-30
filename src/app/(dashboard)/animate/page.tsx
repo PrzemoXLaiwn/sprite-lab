@@ -585,7 +585,7 @@ function AnimatePageContent({ generationId, resultId }: { generationId: string |
         )}
 
         {source && canRotate && (
-          <Field label="Directions · for top-down & isometric games">
+          <Field label="Turnaround" hint="Standing views of this sprite: front, right, back and left. The left view is the right one flipped. Not a walk.">
             <div className="grid grid-cols-1 gap-1.5 min-[400px]:grid-cols-3">
               {ROTATIONS.map((r) => (
                 <OptionCard key={r.id} active={selected === r.id} onClick={() => setAction(r.id)} disabled={loading}>
