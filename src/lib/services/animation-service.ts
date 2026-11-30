@@ -56,6 +56,7 @@ import {
 } from "@/lib/image/animation-qa";
 import { hasHorizontalSeam, quadrupedGaitAlternates, walkRowFrozen, walkRowScore } from "@/lib/image/walk-check";
 import { contentBox, cutoutFromWhite, dropDuplicateView, dropLightExtra, isSameProfile, matchCharacterHeight, placeCardinalViews, withMirroredLeft } from "@/lib/image/walk-lock";
+import { dehaloFrames } from "@/lib/image/halo";
 import { canSpend } from "@/lib/billing/ledger";
 import {
   AnimationTimeBudgetError,
@@ -237,7 +238,7 @@ export async function makeAnimation(input: MakeAnimationInput): Promise<MakeAnim
     }
   }
 
-  const posed = await poseFrames(keys, input.pixel, scale);
+  const posed = await dehaloFrames(await poseFrames(keys, input.pixel, scale), input.reference, input.pixel);
   const sizeOpts = deliverySize(input.sourceHeight);
 
   if (!input.smooth) {
@@ -285,7 +286,7 @@ export async function makeAnimation(input: MakeAnimationInput): Promise<MakeAnim
       input.onGrid?.("betweens", betweenGrid.image);
       const betweens = fitFrames(await extractFrames(betweenGrid.image, layout.cols, layout.rows), keys.length);
       if (!posesAcceptable(betweens, keys.length, scale)) throw new Error(`in-betweens don't line up (${betweens.length}/${keys.length})`);
-      const all = await poseFrames(await interleave(keys, betweens), input.pixel, scale);
+      const all = await dehaloFrames(await poseFrames(await interleave(keys, betweens), input.pixel, scale), input.reference, input.pixel);
       const anim = await assembleAnimation(all, { pixel: input.pixel, ...sizeOpts, fps: baseFps * 2, anchor });
       return { anim, plan, prompt, cost, smoothed: true, stiffWalk };
     } catch (err) {
@@ -415,6 +416,7 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
   }
   // Every view stands on the same ground line, centred (no body alignment —
   // a side view and a front view don't overlap)
+  views = await dehaloFrames(views, input.reference, input.pixel);
   const anim = await assembleAnimation(views, {
     pixel: input.pixel,
     ...deliverySize(input.sourceHeight),
