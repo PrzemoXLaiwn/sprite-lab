@@ -36,6 +36,7 @@ import type { PlanAccess } from "@/lib/billing/plan-access";
 import { requestBillingPortal } from "@/lib/billing/open-portal";
 import { BillingSummary } from "@/components/settings/BillingSummary";
 import { CancelPlanDialog } from "@/components/settings/CancelPlanDialog";
+import { DeleteAccountDialog } from "@/components/settings/DeleteAccountDialog";
 import Link from "next/link";
 import { ReferralCard } from "@/components/dashboard/ReferralCard";
 
@@ -86,6 +87,7 @@ const SECTIONS = [
   { id: "email", label: "Email notifications", icon: Mail },
   { id: "referrals", label: "Referrals", icon: Gift },
   { id: "security", label: "Security", icon: Shield },
+  { id: "delete-account", label: "Delete account", icon: Trash2 },
 ] as const;
 
 type SectionId = (typeof SECTIONS)[number]["id"];
@@ -259,6 +261,7 @@ export default function SettingsPage() {
   const [billingError, setBillingError] = useState(false);
   const [portal, setPortal] = useState<"idle" | "opening" | "error">("idle");
   const [cancelOpen, setCancelOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
 
   // Section nav
   const [activeSection, setActiveSection] = useState<SectionId>("profile");
@@ -914,31 +917,37 @@ export default function SettingsPage() {
               {/* Two-factor authentication intentionally not surfaced.
                   Add the row here once Supabase MFA is wired up — until
                   then a "Coming Soon" placeholder reads as broken. */}
-              <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-center gap-3">
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-red-400/20 bg-red-500/[0.06]">
-                    <Trash2 className="h-4 w-4 text-red-200" />
-                  </span>
-                  <div>
-                    <p className="text-[13px] font-medium text-white">Delete account</p>
-                    <p className="text-[12px] text-[#9AA1CC]">Ask us to permanently remove your account, sprites and projects</p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-red-400/20 bg-red-500/[0.06] px-4 py-2 text-[13px] font-medium text-red-200 transition-colors hover:bg-red-500/[0.12]"
-                  onClick={() => {
-                    const ok = window.confirm(
-                      "Request account deletion?\n\nThis opens an email to support@sprite-lab.com. Once we delete the account, all your sprites and projects are gone for good — it can't be undone.\n\nWant a refund or have feedback? Mention it in the same email."
-                    );
-                    if (!ok) return;
-                    window.location.href = "mailto:support@sprite-lab.com?subject=Delete%20my%20SpriteLab%20account&body=Please%20delete%20my%20account.";
-                  }}
-                >
-                  Request deletion
-                </button>
-              </div>
             </div>
+          </Section>
+
+          <Section
+            id="delete-account"
+            title="Delete account"
+            description="Permanently remove your account, sprites and projects. This can't be undone."
+          >
+            <div className="rounded-xl border border-red-400/25 bg-red-500/[0.06] p-4">
+              <p className="text-[13px] leading-relaxed text-[#C8CCE8]">
+                We delete your profile, sprites, animations, projects and community posts.
+                If a subscription is still active, we cancel it immediately. This does not refund a payment.
+                Anonymised payment records stay for tax, as described in the privacy policy.
+              </p>
+              <button
+                type="button"
+                className="btn btn-danger mt-4"
+                onClick={() => setDeleteOpen(true)}
+                disabled={!user?.email}
+              >
+                Delete account
+              </button>
+            </div>
+            {user?.email && (
+              <DeleteAccountDialog
+                open={deleteOpen}
+                email={user.email}
+                hasActiveSubscription={billing?.status === "renewing" || billing?.status === "ending"}
+                onClose={() => setDeleteOpen(false)}
+              />
+            )}
           </Section>
         </div>
       </div>

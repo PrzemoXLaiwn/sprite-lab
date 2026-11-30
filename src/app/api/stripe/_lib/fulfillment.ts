@@ -635,6 +635,9 @@ export async function reversePaymentCredits(params: {
         throw new Error(`Concurrent reversal on ${original.id} — retry`);
       }
 
+      // A deleted account keeps the ledger row with no user. There is no balance to claw back.
+      if (!original.userId) return;
+
       await tx.$executeRaw`UPDATE "users" SET "credits" = GREATEST("credits" - ${delta}, 0) WHERE "id" = ${original.userId}`;
 
       await tx.creditTransaction.create({
@@ -646,6 +649,8 @@ export async function reversePaymentCredits(params: {
         },
       });
     }
+
+    if (!original.userId) return;
 
     if (revokeLifetime) {
       const user = await tx.user.findUnique({

@@ -36,7 +36,7 @@
 export const PRIVACY_MARKDOWN = `
 # Privacy Policy
 
-Last updated: 17 October 2026
+Last updated: 30 November 2026
 
 This policy explains how SpriteLab collects and uses personal data when you visit www.sprite-lab.com or use the SpriteLab app, and what rights you have. It is written to meet the UK General Data Protection Regulation (UK GDPR), the Data Protection Act 2018 and the Privacy and Electronic Communications Regulations 2003 (PECR), as amended by the Data (Use and Access) Act 2025.
 
@@ -122,8 +122,8 @@ You can ask us for a copy of the relevant safeguards at [support@sprite-lab.com]
 
 | Data | Retention |
 |---|---|
-| Account data, content and generated content | While your account is active. When your account is deleted we delete it within **30 days**, and then from backups. |
-| Payment, invoice and transaction records | **6 years** after the end of the tax year they relate to (HMRC record-keeping) |
+| Account data, content and generated content | While your account is active. Settings → Delete account removes it immediately, and then from backups. |
+| Payment, invoice and transaction records | **6 years** after the end of the tax year they relate to (HMRC record-keeping). After you delete your account these records are kept without your name or email. |
 | Support, refund and complaint correspondence | For as long as we need to handle the matter and any follow-up |
 | Security and server logs | For a limited period |
 | Analytics data | Google Analytics: for the retention period set on our analytics property. Vercel Analytics: aggregated |
@@ -147,7 +147,7 @@ Under UK data protection law you have the right to:
 - **withdraw consent** at any time where we rely on consent;
 - not be subject to decisions based **solely on automated processing** that have legal or similarly significant effects (we do not make such decisions).
 
-To exercise a right, email **[support@sprite-lab.com](mailto:support@sprite-lab.com)** with the subject "Data request". You can ask us to delete your account under Settings → Delete account. We will respond within **one month** (extendable by two months for complex requests). We may need to verify your identity. Exercising your rights is free unless a request is manifestly unfounded or excessive.
+You can delete your account yourself under Settings → Delete account. That removes the account immediately: your profile, sprites, projects, community posts and other personal data are deleted, and an active subscription is cancelled immediately. Deleting the account does not issue a refund. We keep anonymised payment, invoice and transaction records for the period in section 6, because UK tax law requires it. To exercise any other right, email **[support@sprite-lab.com](mailto:support@sprite-lab.com)** with the subject "Data request". We will respond within **one month** (extendable by two months for complex requests). We may need to verify your identity. Exercising your rights is free unless a request is manifestly unfounded or excessive.
 
 ## 9. Complaints
 

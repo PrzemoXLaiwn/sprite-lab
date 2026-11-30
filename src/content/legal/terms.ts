@@ -33,7 +33,7 @@ import { PLAN_MONTHLY_CREDITS, PLAN_MONTHLY_PRICE_GBP } from "@/config/plan-feat
 export const TERMS_MARKDOWN = `
 # Terms of Service
 
-Last updated: ${LICENCE_CHANGE_DATE}
+Last updated: 30 November 2026
 
 ## 1. Who we are and how to contact us
 
@@ -59,7 +59,7 @@ SpriteLab is an online tool that uses artificial intelligence to generate and ed
 - You must be at least **13** to create an account and at least **18** to buy a paid plan or credit pack (or have your parent or guardian buy it for you).
 - Give accurate information and keep your login details secure. Tell us promptly at [support@sprite-lab.com](mailto:support@sprite-lab.com) if you think someone else has used your account.
 - One person per account unless your plan says otherwise. Do not share or resell access.
-- You can ask us to delete your account at any time under Settings → Delete account (this emails [support@sprite-lab.com](mailto:support@sprite-lab.com)). Deleting your account does not by itself cancel a paid subscription — cancel your subscription first (see section 7).
+- You can delete your account yourself at any time under Settings → Delete account. Deletion is immediate and cannot be undone. It removes your profile, sprites, projects and other personal data, and it cancels an active subscription immediately. Deleting the account does not refund a payment (see section 7 and the Refund Policy). We keep anonymised payment records for the period in the Privacy Policy.
 
 ## 5. Plans, prices and credits
 
