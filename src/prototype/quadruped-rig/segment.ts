@@ -2,7 +2,7 @@
 // with a few pixels of the cut filled from nearby torso colour so the socket
 // isn't a hole when a leg swings away.
 
-import { cloneImage, distToSegment, empty, solidMask } from "./raster";
+import { cloneImage, distToSegment, empty, opaqueCount, removeStrayPixels, solidMask } from "./raster";
 import { LABEL_TAIL } from "./silhouette";
 import { LEGS, LEG_IDS, type Image, type LegId, type QuadrupedRig } from "./types";
 
@@ -22,7 +22,7 @@ export interface Segmented {
   labels: Uint8Array;
 }
 
-export function segmentSprite(image: Image, rig: QuadrupedRig, traced?: Uint8Array): Segmented {
+export function segmentSprite(image: Image, rig: QuadrupedRig, traced?: Uint8Array, crotchY?: number): Segmented {
   const { width: w, height: h } = image;
   const labels = traced ? new Uint8Array(traced) : labelFromRig(image, rig);
   assignFringe(image, labels);
@@ -63,14 +63,33 @@ export function segmentSprite(image: Image, rig: QuadrupedRig, traced?: Uint8Arr
       const upperD = distToSegment(p, rig.joints[bones.hip], rig.joints[bones.knee]);
       const lowerD = distToSegment(p, rig.joints[bones.knee], rig.joints[bones.paw]);
       copyPixel(image, si, upperD <= lowerD ? legs[id].upper : legs[id].lower);
-      if (Math.abs(upperD - lowerD) < 3) {
+      if (Math.abs(upperD - lowerD) < 22) {
         copyPixel(image, si, upperD <= lowerD ? legs[id].lower : legs[id].upper);
       }
     }
   }
 
-  const filled = fillCut(body, labels);
+  // A fused side-view column is one mesh. The far leg reuses it so both
+  // halves of the diagonal can swing from the same hip.
+  for (const [far, near] of [["br", "bl"], ["fr", "fl"]] as const) {
+    if (opaqueCount(legs[far].upper) + opaqueCount(legs[far].lower) < 40) legs[far] = legs[near];
+  }
+  removeStrayPixels(body);
+  removeStrayPixels(tailInner);
+  removeStrayPixels(tailOuter);
+  for (const id of LEG_IDS) {
+    removeStrayPixels(legs[id].upper);
+    removeStrayPixels(legs[id].lower);
+  }
+  const cutY = crotchY ?? averageKnee(rig);
+  const filled = fillCut(body, labels, cutY, rig);
   return { body, tail: [tailInner, tailOuter], legs, filled, labels };
+}
+
+function averageKnee(rig: QuadrupedRig): number {
+  let sum = 0;
+  for (const id of LEG_IDS) sum += rig.joints[LEGS[id].knee].y;
+  return sum / LEG_IDS.length;
 }
 
 function labelFromRig(image: Image, rig: QuadrupedRig): Uint8Array {
@@ -163,14 +182,26 @@ function assignFringe(image: Image, labels: Uint8Array): void {
   labels.set(next);
 }
 
-/** Grow the torso 5px into the cut so the socket has fur, not a hard hole. */
-function fillCut(body: Image, labels: Uint8Array): number {
+/**
+ * Fill every cut pixel above the crotch (the thigh that used to be torso)
+ * from the nearest remaining torso pixel. The free leg below the crotch
+ * stays empty so it doesn't leave a ghost limb.
+ */
+function fillCut(body: Image, labels: Uint8Array, crotchY: number, rig: QuadrupedRig): number {
   const w = body.width;
   const h = body.height;
+  const target = new Uint8Array(w * h);
+  const base = rig.joints.tailBase;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const label = labels[y * w + x];
+      if (label >= 2 && y < crotchY + 4) target[y * w + x] = 1;
+      else if (label === LABEL_TAIL && Math.hypot(x - base.x, y - base.y) < 14) target[y * w + x] = 1;
+    }
+  }
   const seen = new Uint8Array(w * h);
   const qx = new Int16Array(w * h);
   const qy = new Int16Array(w * h);
-  const qd = new Uint8Array(w * h);
   let qs = 0;
   let qe = 0;
   for (let y = 0; y < h; y++) {
@@ -180,7 +211,6 @@ function fillCut(body: Image, labels: Uint8Array): number {
       seen[i] = 1;
       qx[qe] = x;
       qy[qe] = y;
-      qd[i] = 0;
       qe++;
     }
   }
@@ -189,18 +219,14 @@ function fillCut(body: Image, labels: Uint8Array): number {
     const x = qx[qs];
     const y = qy[qs];
     const i = y * w + x;
-    const depth = qd[i];
     qs++;
-    if (depth >= 5) continue;
     for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
       const xx = x + dx;
       const yy = y + dy;
       if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
       const j = yy * w + xx;
-      if (seen[j]) continue;
-      if (!labels[j]) continue;
+      if (seen[j] || !target[j]) continue;
       seen[j] = 1;
-      qd[j] = depth + 1;
       const di = j * 4;
       const si = i * 4;
       body.data[di] = body.data[si];

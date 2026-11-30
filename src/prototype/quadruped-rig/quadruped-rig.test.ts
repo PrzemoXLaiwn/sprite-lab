@@ -150,13 +150,14 @@ describe("cat fixture", () => {
 
   it("proposes a right-facing quadruped and keeps every frame on the source canvas", async () => {
     const image = await loadRgba(fixture);
-    expect(image.width).toBe(292);
-    expect(image.height).toBe(256);
+    expect(image.width).toBe(512);
+    expect(image.height).toBe(512);
     const detected = proposeRig(image);
     expect(detected.facing).toBe("right");
-    expect(detected.joints.flPaw.x).toBeGreaterThan(detected.joints.frPaw.x);
-    expect(detected.joints.frPaw.x).toBeGreaterThan(detected.joints.blPaw.x);
-    expect(detected.joints.blPaw.x).toBeGreaterThan(detected.joints.brPaw.x);
+    // Hind paws sit behind the front paws. A fused side view shares one
+    // socket between the near and far leg of a pair.
+    expect(detected.joints.blPaw.x).toBeLessThan(detected.joints.flPaw.x);
+    expect(detected.joints.blHip.y).toBeLessThan(detected.joints.blPaw.y - 50);
     for (const name of JOINT_NAMES) {
       const p = detected.joints[name];
       expect(p.x).toBeGreaterThanOrEqual(0);
@@ -184,6 +185,18 @@ describe("cat fixture", () => {
       expect(count).toBeLessThan(sourceCount * 1.35);
     }
     expect(walk.filled).toBeGreaterThan(0);
+    // The whole leg swings: the paw travels, and a planted paw stays on the ground.
+    const flX = walk.poses.map((pose) => pose.legs.fl.paw.x);
+    const brX = walk.poses.map((pose) => pose.legs.br.paw.x);
+    expect(Math.max(...flX) - Math.min(...flX)).toBeGreaterThan(24);
+    expect(Math.max(...brX) - Math.min(...brX)).toBeGreaterThan(24);
+    for (const pose of walk.poses) {
+      expect(Math.abs(pose.bob)).toBeLessThanOrEqual(2);
+      for (const id of LEG_IDS) {
+        if (pose.legs[id].lift !== 0) continue;
+        expect(Math.abs(pose.legs[id].paw.y - walk.rig.groundY)).toBeLessThan(1.25);
+      }
+    }
   });
 
   it("cuts the tail plume and four leg columns off the torso", async () => {
@@ -195,9 +208,16 @@ describe("cat fixture", () => {
       else if (label >= 2) counts[LEG_IDS[label - 2] as LegId]++;
     }
     expect(counts.tail).toBeGreaterThan(800);
-    for (const id of LEG_IDS) expect(counts[id]).toBeGreaterThan(80);
+    // The standing sprite fuses each pair into one column. That column is the
+    // near leg's mesh, and it includes the thigh above the crotch.
+    expect(counts.bl).toBeGreaterThan(500);
+    expect(counts.fl).toBeGreaterThan(500);
 
-    const parts = segmentSprite(image, silhouette.rig, silhouette.labels);
+    const parts = segmentSprite(image, silhouette.rig, silhouette.labels, silhouette.crotchY);
+    expect(opaqueCount(parts.legs.bl.upper)).toBeGreaterThan(200);
+    expect(opaqueCount(parts.legs.fl.upper)).toBeGreaterThan(200);
+    expect(opaqueCount(parts.legs.br.upper)).toBeGreaterThan(200);
+    expect(opaqueCount(parts.legs.fr.upper)).toBeGreaterThan(200);
     const body = opaqueBounds(parts.body);
     expect(body).not.toBeNull();
     // Paws sit on the ground line. Once they're a layer, the torso ends above them.

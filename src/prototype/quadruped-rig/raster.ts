@@ -214,3 +214,65 @@ export function angleDelta(from: number, to: number): number {
 export function segmentAngle(from: Vec, to: Vec): number {
   return Math.atan2(to.y - from.y, to.x - from.x);
 }
+
+/** Drop opaque pixels with fewer than two opaque neighbours. Two passes. */
+export function removeStrayPixels(image: Image): number {
+  const { width: w, height: h, data } = image;
+  let removed = 0;
+  const solid = (x: number, y: number) =>
+    x >= 0 && y >= 0 && x < w && y < h && data[(y * w + x) * 4 + 3] > 24;
+  for (let pass = 0; pass < 2; pass++) {
+    const kill: number[] = [];
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (!solid(x, y)) continue;
+        let neighbours = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if ((dx !== 0 || dy !== 0) && solid(x + dx, y + dy)) neighbours++;
+          }
+        }
+        if (neighbours < 2) kill.push(y * w + x);
+      }
+    }
+    for (const i of kill) {
+      data[i * 4 + 3] = 0;
+      removed++;
+    }
+  }
+  return removed;
+}
+
+/** Delete opaque blobs smaller than `minSize`. Whiskers stay, they touch the head. */
+export function removeIslands(image: Image, minSize = 8): number {
+  const { width: w, height: h, data } = image;
+  const seen = new Uint8Array(w * h);
+  let removed = 0;
+  for (let i = 0; i < w * h; i++) {
+    if (seen[i] || data[i * 4 + 3] <= 24) continue;
+    const stack = [i];
+    const comp = [i];
+    seen[i] = 1;
+    while (stack.length) {
+      const cur = stack.pop() as number;
+      const x = cur % w;
+      const y = (cur - x) / w;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+        const xx = x + dx;
+        const yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        const j = yy * w + xx;
+        if (seen[j] || data[j * 4 + 3] <= 24) continue;
+        seen[j] = 1;
+        stack.push(j);
+        comp.push(j);
+      }
+    }
+    if (comp.length >= minSize) continue;
+    for (const j of comp) {
+      data[j * 4 + 3] = 0;
+      removed++;
+    }
+  }
+  return removed;
+}

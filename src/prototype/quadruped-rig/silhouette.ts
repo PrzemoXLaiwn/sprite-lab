@@ -37,6 +37,11 @@ export interface Silhouette {
   rig: QuadrupedRig;
   /** 0 = torso (or empty), 1 = tail, 2+ = LEG_IDS index. */
   labels: Uint8Array;
+  /**
+   * Visible legs separate from the belly here. Pixels cut above this line
+   * were torso and get filled back in.
+   */
+  crotchY: number;
 }
 
 export function readSilhouette(image: Image): Silhouette {
@@ -46,12 +51,14 @@ export function readSilhouette(image: Image): Silhouette {
   if (!box) throw new Error("Sprite is empty");
   const facing = detectFacing(mask, w, box);
   const labels = new Uint8Array(w * h);
-  const legs = traceLegs(mask, labels, w, h, box, facing);
+  const traced = traceLegs(mask, labels, w, h, box, facing);
   traceTail(mask, labels, w, h, box, facing);
+  dropSpecks(labels, w, h, LABEL_TAIL, 40);
+  for (const id of LEG_IDS) dropSpecks(labels, w, h, 2 + LEG_IDS.indexOf(id), 24);
 
   const joints = blankJoints();
   let groundY = box.y0;
-  for (const leg of legs) {
+  for (const leg of traced.legs) {
     const bones = LEGS[leg.id];
     joints[bones.hip] = leg.hip;
     joints[bones.knee] = bendKnee(leg.hip, leg.knee, leg.paw, anatomicalBend(bones.kind, facing));
@@ -59,8 +66,8 @@ export function readSilhouette(image: Image): Silhouette {
     if (leg.paw.y > groundY) groundY = leg.paw.y;
   }
 
-  const hind = legs.filter((leg) => LEGS[leg.id].kind === "hind");
-  const front = legs.filter((leg) => LEGS[leg.id].kind === "front");
+  const hind = traced.legs.filter((leg) => LEGS[leg.id].kind === "hind");
+  const front = traced.legs.filter((leg) => LEGS[leg.id].kind === "front");
   const contentH = box.y1 - box.y0;
   joints.pelvis = {
     x: average(hind.map((leg) => leg.hip.x)),
@@ -85,6 +92,7 @@ export function readSilhouette(image: Image): Silhouette {
   return {
     rig: { width: w, height: h, facing, groundY, joints },
     labels,
+    crotchY: traced.crotchY,
   };
 }
 
@@ -95,76 +103,177 @@ interface TracedLeg {
   paw: Vec;
 }
 
-function traceLegs(mask: Uint8Array, labels: Uint8Array, w: number, h: number, box: BBox, facing: Facing): TracedLeg[] {
-  const yLo = Math.floor(box.y0 + (box.y1 - box.y0) * 0.55);
-  let pawRuns: Run[] | null = null;
-  for (let y = box.y1; y >= yLo; y--) {
-    const runs = rowRuns(mask, w, y, box.x0, box.x1 + 1).filter((run) => run.x1 - run.x0 >= 3);
-    if (runs.length >= 4) {
-      const widest = [...runs].sort((a, b) => (b.x1 - b.x0) - (a.x1 - a.x0)).slice(0, 4).sort((a, b) => a.x0 - b.x0);
-      if (!pawRuns) pawRuns = widest;
-    }
-  }
-  const runs = pawRuns ?? fallbackBins(box);
-  const ids: LegId[] = facing === "right" ? ["br", "bl", "fr", "fl"] : ["fl", "fr", "bl", "br"];
-  const yMin = Math.floor(box.y0 + (box.y1 - box.y0) * 0.42);
+function traceLegs(mask: Uint8Array, labels: Uint8Array, w: number, h: number, box: BBox, facing: Facing): { legs: TracedLeg[]; crotchY: number } {
+  const runs = footRuns(mask, w, box);
+  // A standing side view usually shows two fused columns (hind pair, front pair).
+  // Each column is one mesh shared by the near and far leg so the whole limb
+  // can step. Four already-separated columns keep their own meshes.
+  const fused = runs.length < 4;
+  const ids: LegId[] = fused
+    ? (facing === "right" ? ["bl", "fl"] : ["fl", "bl"])
+    : (facing === "right" ? ["br", "bl", "fr", "fl"] : ["fl", "fr", "bl", "br"]);
+  const yMin = Math.floor(box.y0 + (box.y1 - box.y0) * 0.35);
   const legs: TracedLeg[] = [];
+  const tops: number[] = [];
 
   runs.forEach((seed, index) => {
     const id = ids[Math.min(index, ids.length - 1)];
-    let x0 = seed.x0;
-    let x1 = seed.x1;
-    const seedWidth = Math.max(8, seed.x1 - seed.x0 + 1);
-    // Toes are narrower than the leg above them. Stop at the belly, not at the first wider row.
-    const maxWidth = Math.max(48, seedWidth * 2.4);
-    const rows: Array<{ y: number; x0: number; x1: number }> = [];
-    for (let y = box.y1; y >= yMin; y--) {
-      const overlapping = rowRuns(mask, w, y, box.x0, box.x1 + 1)
-        .filter((run) => run.x1 >= x0 - 6 && run.x0 <= x1 + 6);
-      if (!overlapping.length) {
-        if (rows.length > 4) break;
-        continue;
-      }
-      const cx = (x0 + x1) / 2;
-      overlapping.sort((a, b) => Math.abs((a.x0 + a.x1) / 2 - cx) - Math.abs((b.x0 + b.x1) / 2 - cx));
-      const run = overlapping[0];
-      const width = run.x1 - run.x0 + 1;
-      if (rows.length >= 8 && width > maxWidth) break;
-      let fresh = 0;
-      for (let x = run.x0; x <= run.x1; x++) if (mask[y * w + x] && labels[y * w + x] === 0) fresh++;
-      if (rows.length >= 4 && fresh < width * 0.45) break;
-      rows.push({ y, x0: run.x0, x1: run.x1 });
-      for (let x = run.x0; x <= run.x1; x++) {
-        if (!mask[y * w + x] || labels[y * w + x] !== 0) continue;
-        labels[y * w + x] = 2 + LEG_IDS.indexOf(id);
-      }
-      x0 = run.x0;
-      x1 = run.x1;
+    const column = followColumn(mask, labels, w, box, seed, yMin, id);
+    if (!column) return;
+    const hip = {
+      x: column.cx,
+      // The socket sits up in the haunch, not at the crotch, so the thigh rotates too.
+      y: column.topY - column.height * 0.55,
+    };
+    const paw = { x: column.pawX, y: column.pawY };
+    const knee = {
+      x: hip.x + (paw.x - hip.x) * 0.52,
+      y: hip.y + (paw.y - hip.y) * 0.52,
+    };
+    paintThigh(mask, labels, w, h, hip, { x: column.cx, y: column.topY }, id, column.footWidth);
+    legs.push({ id, hip, knee, paw });
+    tops.push(column.topY);
+    if (fused) {
+      const far: LegId = id === "bl" ? "br" : id === "fl" ? "fr" : id === "br" ? "bl" : "fl";
+      legs.push({ id: far, hip: { ...hip }, knee: { ...knee }, paw: { ...paw } });
     }
-    if (rows.length < 3) return;
-    const bottom = rows[0];
-    const top = rows[rows.length - 1];
-    const mid = rows[Math.floor(rows.length * 0.5)];
-    legs.push({
-      id,
-      paw: centerOf(mask, w, bottom),
-      hip: centerOf(mask, w, top),
-      knee: centerOf(mask, w, mid),
-    });
   });
 
-  // A missing column still needs a joint or the rig is incomplete.
   for (const id of LEG_IDS) {
     if (legs.some((leg) => leg.id === id)) continue;
     const x = box.x0 + ((box.x1 - box.x0) * (LEG_IDS.indexOf(id) + 0.5)) / 4;
     legs.push({
       id,
-      hip: { x, y: box.y0 + (box.y1 - box.y0) * 0.62 },
-      knee: { x, y: box.y0 + (box.y1 - box.y0) * 0.78 },
+      hip: { x, y: box.y0 + (box.y1 - box.y0) * 0.55 },
+      knee: { x, y: box.y0 + (box.y1 - box.y0) * 0.75 },
       paw: { x, y: box.y1 },
     });
   }
-  return legs;
+  const crotchY = tops.length ? Math.round(tops.reduce((s, y) => s + y, 0) / tops.length) : Math.round(box.y0 + (box.y1 - box.y0) * 0.72);
+  return { legs, crotchY };
+}
+
+interface Column {
+  topY: number;
+  height: number;
+  cx: number;
+  pawX: number;
+  pawY: number;
+  footWidth: number;
+}
+
+function followColumn(mask: Uint8Array, labels: Uint8Array, w: number, box: BBox, seed: Run, yMin: number, id: LegId): Column | null {
+  let x0 = seed.x0;
+  let x1 = seed.x1;
+  const footWidth = Math.max(10, seed.x1 - seed.x0 + 1);
+  const maxWidth = Math.max(footWidth * 2.4, 110);
+  const rows: Array<{ y: number; x0: number; x1: number }> = [];
+  const code = 2 + LEG_IDS.indexOf(id);
+  for (let y = box.y1; y >= yMin; y--) {
+    const overlapping = rowRuns(mask, w, y, box.x0, box.x1 + 1)
+      .filter((run) => run.x1 >= x0 - 8 && run.x0 <= x1 + 8);
+    if (!overlapping.length) {
+      if (rows.length > 6) break;
+      continue;
+    }
+    const cx = (x0 + x1) / 2;
+    overlapping.sort((a, b) => Math.abs((a.x0 + a.x1) / 2 - cx) - Math.abs((b.x0 + b.x1) / 2 - cx));
+    // Toes of one foot sit a few pixels apart. Fold them into the column
+    // unless that would also swallow the other pair.
+    const run = { ...overlapping[0] };
+    for (const extra of overlapping.slice(1)) {
+      const gap = extra.x0 > run.x1 ? extra.x0 - run.x1 : run.x0 - extra.x1;
+      const union = Math.max(run.x1, extra.x1) - Math.min(run.x0, extra.x0) + 1;
+      if (gap <= 16 && union <= maxWidth) {
+        run.x0 = Math.min(run.x0, extra.x0);
+        run.x1 = Math.max(run.x1, extra.x1);
+      }
+    }
+    const width = run.x1 - run.x0 + 1;
+    if (rows.length >= 6 && width > maxWidth) break;
+    rows.push({ y, x0: run.x0, x1: run.x1 });
+    for (let x = run.x0; x <= run.x1; x++) {
+      if (mask[y * w + x] && labels[y * w + x] === 0) labels[y * w + x] = code;
+    }
+    x0 = run.x0;
+    x1 = run.x1;
+  }
+  if (rows.length < 4) return null;
+  const bottom = rows[0];
+  const top = rows[rows.length - 1];
+  const paw = centerOf(mask, w, bottom);
+  const topC = centerOf(mask, w, top);
+  return {
+    topY: top.y,
+    height: bottom.y - top.y + 1,
+    cx: topC.x,
+    pawX: paw.x,
+    pawY: paw.y,
+    footWidth,
+  };
+}
+
+/** Fur between the socket and the free column. This is the upper leg. */
+function paintThigh(mask: Uint8Array, labels: Uint8Array, w: number, h: number, hip: Vec, columnTop: Vec, id: LegId, footWidth: number): void {
+  const radius = Math.max(18, Math.min(30, footWidth * 0.62));
+  const code = 2 + LEG_IDS.indexOf(id);
+  const x0 = Math.max(0, Math.floor(Math.min(hip.x, columnTop.x) - radius));
+  const x1 = Math.min(w - 1, Math.ceil(Math.max(hip.x, columnTop.x) + radius));
+  const y0 = Math.max(0, Math.floor(hip.y - 4));
+  const y1 = Math.min(h - 1, Math.ceil(columnTop.y + 6));
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      if (!mask[y * w + x] || labels[y * w + x] !== 0) continue;
+      const d = distToSeg(x + 0.5, y + 0.5, hip.x, hip.y, columnTop.x, columnTop.y);
+      if (d <= radius) labels[y * w + x] = code;
+    }
+  }
+}
+
+function distToSeg(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const len2 = abx * abx + aby * aby;
+  let t = len2 > 0 ? ((px - ax) * abx + (py - ay) * aby) / len2 : 0;
+  if (t < 0) t = 0;
+  else if (t > 1) t = 1;
+  return Math.hypot(px - (ax + abx * t), py - (ay + aby * t));
+}
+
+/** Lowest row near the ground that still shows separate feet. */
+function footRuns(mask: Uint8Array, w: number, box: BBox): Run[] {
+  const limit = box.y1 - Math.max(8, Math.round((box.y1 - box.y0) * 0.1));
+  for (let y = box.y1; y >= limit; y--) {
+    const runs = rowRuns(mask, w, y, box.x0, box.x1 + 1).filter((run) => run.x1 - run.x0 >= 10);
+    if (runs.length >= 2) return runs.slice(0, 4);
+  }
+  return fallbackBins(box).slice(0, 2);
+}
+
+function dropSpecks(labels: Uint8Array, w: number, h: number, code: number, minSize: number): void {
+  const seen = new Uint8Array(w * h);
+  for (let i = 0; i < labels.length; i++) {
+    if (labels[i] !== code || seen[i]) continue;
+    const stack = [i];
+    const comp = [i];
+    seen[i] = 1;
+    while (stack.length) {
+      const cur = stack.pop() as number;
+      const x = cur % w;
+      const y = (cur - x) / w;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+        const xx = x + dx;
+        const yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        const j = yy * w + xx;
+        if (seen[j] || labels[j] !== code) continue;
+        seen[j] = 1;
+        stack.push(j);
+        comp.push(j);
+      }
+    }
+    if (comp.length < minSize) for (const j of comp) labels[j] = 0;
+  }
 }
 
 function centerOf(mask: Uint8Array, w: number, row: { y: number; x0: number; x1: number }): Vec {
@@ -185,7 +294,9 @@ function bendKnee(hip: Vec, knee: Vec, paw: Vec, bend: 1 | -1): Vec {
   const len = Math.hypot(dx, dy) || 1;
   const px = -dy / len;
   const py = dx / len;
-  const mag = Math.min(5, len * 0.08) * (bend === 1 ? 1 : -1);
+  // Enough offset that the two-bone chain is longer than the straight hip–paw
+  // line, so a stance paw can travel forward and still reach the ground.
+  const mag = Math.min(18, Math.max(12, len * 0.12)) * (bend === 1 ? 1 : -1);
   return { x: knee.x + px * mag, y: knee.y + py * mag };
 }
 
@@ -207,21 +318,51 @@ function traceTail(mask: Uint8Array, labels: Uint8Array, w: number, h: number, b
       if (mask[y * w + x] && labels[y * w + x] === 0) labels[y * w + x] = LABEL_TAIL;
     }
   }
-  // Close one-pixel gaps inside the plume so a missed row doesn't stay on the torso.
-  for (let pass = 0; pass < 2; pass++) {
+  // Where the curl touches the back, one scanline is a single run that includes
+  // the torso. Paint back the part that still sits inside the plume.
+  reclaimTailInterior(mask, labels, w, h);
+  // A missed scanline through the plume stays on the torso and reads as a cut.
+  for (let pass = 0; pass < 3; pass++) {
     const next = new Uint8Array(labels);
     for (let y = 1; y < h - 1; y++) {
       for (let x = 1; x < w - 1; x++) {
         const i = y * w + x;
         if (!mask[i] || labels[i] !== 0) continue;
-        let around = 0;
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            if (dx === 0 && dy === 0) continue;
-            if (labels[(y + dy) * w + (x + dx)] === LABEL_TAIL) around++;
-          }
+        const up = labels[(y - 1) * w + x] === LABEL_TAIL;
+        const down = labels[(y + 1) * w + x] === LABEL_TAIL;
+        const left = labels[i - 1] === LABEL_TAIL;
+        const right = labels[i + 1] === LABEL_TAIL;
+        if ((up && down) || (left && right)) next[i] = LABEL_TAIL;
+      }
+    }
+    labels.set(next);
+  }
+}
+
+function reclaimTailInterior(mask: Uint8Array, labels: Uint8Array, w: number, h: number): void {
+  let y0 = h;
+  let y1 = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (labels[y * w + x] !== LABEL_TAIL) continue;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+  }
+  if (y1 < y0) return;
+  for (let pass = 0; pass < 2; pass++) {
+    const next = new Uint8Array(labels);
+    for (let y = y0; y <= y1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const i = y * w + x;
+        if (!mask[i] || labels[i] !== 0) continue;
+        let inside = false;
+        for (const dy of [-2, -1, 1, 2]) {
+          const yy = y + dy;
+          if (yy < 0 || yy >= h) continue;
+          if (labels[yy * w + x] === LABEL_TAIL) inside = true;
         }
-        if (around >= 5) next[i] = LABEL_TAIL;
+        if (inside) next[i] = LABEL_TAIL;
       }
     }
     labels.set(next);

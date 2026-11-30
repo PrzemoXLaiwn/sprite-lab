@@ -31,7 +31,7 @@ export function animateQuadruped(image: Image, override?: RigOverride): Quadrupe
   // A dragged leg changes which pixels belong to it. Anything else keeps the
   // column trace, which follows the fur better than a bone radius.
   const traced = overrideTouchesLegs(override) ? undefined : silhouette.labels;
-  const parts = segmentSprite(image, rig, traced);
+  const parts = segmentSprite(image, rig, traced, silhouette.crotchY);
   const poses = poseWalk(rig, WALK_FRAME_COUNT);
   const rendered = renderWalk(parts, rig, poses);
   return {

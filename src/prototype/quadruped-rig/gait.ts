@@ -21,10 +21,11 @@ import {
 } from "./types";
 
 /** Absolute bend away from a straight leg, in radians. */
-export const MAX_BEND = (72 * Math.PI) / 180;
+export const MAX_BEND = (85 * Math.PI) / 180;
 
-const BOB_FRACTION = 0.02;
-const TILT_RAD = (1.2 * Math.PI) / 180;
+/** One step drops and rises the torso by this many pixels. */
+export const BOB_PX = 2;
+const TILT_RAD = (0.35 * Math.PI) / 180;
 const TAIL_RAD = (8 * Math.PI) / 180;
 
 /**
@@ -33,16 +34,16 @@ const TAIL_RAD = (8 * Math.PI) / 180;
  * top of the swing.
  */
 const CYCLE: ReadonlyArray<{ pose: PoseName; forward: number; lift: number }> = [
-  // Stance forwards stay inside a short leg's reach so the paw can sit on
-  // the ground. The swing is where the step actually travels.
-  { pose: "contact", forward: 0.42, lift: 0 },
-  { pose: "down", forward: 0.16, lift: 0 },
-  { pose: "down", forward: -0.08, lift: 0 },
-  { pose: "passing", forward: -0.34, lift: 0.55 },
-  { pose: "passing", forward: -0.05, lift: 1 },
-  { pose: "up", forward: 0.28, lift: 0.72 },
-  { pose: "up", forward: 0.55, lift: 0.38 },
-  { pose: "contact", forward: 0.48, lift: 0.08 },
+  // `forward` is a fraction of the reachable horizontal room, so a stance
+  // value near ±1 still plants. The paw travels most of that room.
+  { pose: "contact", forward: 0.9, lift: 0 },
+  { pose: "down", forward: 0.28, lift: 0 },
+  { pose: "down", forward: -0.62, lift: 0 },
+  { pose: "passing", forward: -0.25, lift: 0.62 },
+  { pose: "passing", forward: 0.12, lift: 1 },
+  { pose: "up", forward: 0.5, lift: 0.7 },
+  { pose: "up", forward: 0.82, lift: 0.32 },
+  { pose: "contact", forward: 0.92, lift: 0.06 },
 ];
 
 export interface LegCycleSample {
@@ -173,15 +174,10 @@ export interface WalkFrame {
   legs: Record<LegId, LegPose>;
 }
 
-/**
- * +bob lowers the body (screen y grows downward). The cycle only crouches:
- * lifting the hips above the rest pose pulls a short leg off the ground.
- * Lows land on the down poses (frames 2 and 6).
- */
+/** +bob lowers the body. Two crouches per cycle, each ±`amplitude` pixels. */
 export function bodyBob(frame: number, amplitude: number): number {
   const t = ((frame % WALK_FRAME_COUNT) + WALK_FRAME_COUNT) % WALK_FRAME_COUNT;
-  const wave = -Math.cos((t / WALK_FRAME_COUNT) * Math.PI * 4);
-  return Math.max(0, wave) * amplitude;
+  return -Math.cos((t / WALK_FRAME_COUNT) * Math.PI * 4) * amplitude;
 }
 
 export function bodyTilt(frame: number): number {
@@ -230,10 +226,9 @@ function placePaw(hip: Vec, sample: LegCycleSample, lengths: { upper: number; lo
 
 export function poseWalk(rig: QuadrupedRig, frameCount = WALK_FRAME_COUNT): WalkFrame[] {
   const pivot = spinePivot(rig);
-  const amplitude = Math.max(1.5, rig.height * BOB_FRACTION);
   const frames: WalkFrame[] = [];
   for (let index = 0; index < frameCount; index++) {
-    const bob = bodyBob(index, amplitude);
+    const bob = bodyBob(index, BOB_PX);
     const tilt = bodyTilt(index);
     const legs = {} as Record<LegId, LegPose>;
     for (const id of LEG_IDS) {
