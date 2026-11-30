@@ -27,6 +27,128 @@ function greenish(r: number, g: number, b: number): boolean {
   return g > r + 20 && g > b + 20;
 }
 
+/**
+ * Chroma-key green: green is the strongest channel, the hue sits near pure
+ * green, and the colour is saturated. Dark grey fur fails the saturation test.
+ */
+export function isChromaKey(r: number, g: number, b: number): boolean {
+  const mx = Math.max(r, g, b);
+  const mn = Math.min(r, g, b);
+  if (mx < 36 || g !== mx) return false;
+  if (g < r + 12 || g < b + 12) return false;
+  const sat = (mx - mn) / mx;
+  if (sat < 0.38) return false;
+  const d = mx - mn || 1;
+  const hue = (60 * ((b - r) / d + 2) + 360) % 360;
+  return hue >= 75 && hue <= 165;
+}
+
+/** Opaque colours of a source sprite, quantised so a real green costume is kept. */
+export function sourcePalette(frame: Rgba): Set<number> {
+  const pal = new Set<number>();
+  const { data } = frame;
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] < 16 || isBackground(data, i)) continue;
+    pal.add(((data[i] >> 4) << 8) | ((data[i + 1] >> 4) << 4) | (data[i + 2] >> 4));
+  }
+  return pal;
+}
+
+function inPalette(r: number, g: number, b: number, palette: Set<number> | null): boolean {
+  if (!palette) return false;
+  return palette.has(((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4));
+}
+
+function isKeySpill(data: Uint8Array, p: number, palette: Set<number> | null): boolean {
+  if (data[p + 3] === 0) return false;
+  const r = data[p], g = data[p + 1], b = data[p + 2];
+  return isChromaKey(r, g, b) && !inPalette(r, g, b, palette);
+}
+
+/** Opaque chroma-key pixels that are not part of the source palette, rim or interior. */
+export function keyPixelCount(frame: Rgba, palette: Set<number> | null = null): number {
+  const { data } = frame;
+  let n = 0;
+  for (let i = 0; i < data.length; i += 4) if (isKeySpill(data, i, palette)) n++;
+  return n;
+}
+
+/**
+ * Key colour anywhere in the sprite. Pixels that touch the outside become
+ * transparent. Enclosed blobs are recoloured from the nearest real pixel.
+ */
+export function removeInteriorKey(frame: Rgba, palette: Set<number> | null = null): Rgba {
+  const { width, height } = frame;
+  const data = new Uint8Array(frame.data);
+  const n = width * height;
+  const spill = new Uint8Array(n);
+  for (let i = 0; i < n; i++) if (isKeySpill(data, i * 4, palette)) spill[i] = 1;
+
+  const outside = new Uint8Array(n);
+  const stack: number[] = [];
+  const push = (i: number) => {
+    if (i < 0 || i >= n || outside[i]) return;
+    const a = data[i * 4 + 3];
+    if (a !== 0 && !spill[i]) return;
+    outside[i] = 1;
+    stack.push(i);
+  };
+  for (let x = 0; x < width; x++) { push(x); push((height - 1) * width + x); }
+  for (let y = 0; y < height; y++) { push(y * width); push(y * width + width - 1); }
+  while (stack.length) {
+    const i = stack.pop()!;
+    const x = i % width;
+    const y = (i - x) / width;
+    if (x > 0) push(i - 1);
+    if (x + 1 < width) push(i + 1);
+    if (y > 0) push(i - width);
+    if (y + 1 < height) push(i + width);
+  }
+  for (let i = 0; i < n; i++) {
+    if (spill[i] && outside[i]) data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = data[i * 4 + 3] = 0;
+  }
+
+  for (let pass = 0; pass < 32; pass++) {
+    const fill: Array<[number, number, number, number]> = [];
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = y * width + x;
+        if (!spill[i] || outside[i] || data[i * 4 + 3] === 0) continue;
+        let rs = 0, gs = 0, bs = 0, c = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue;
+          const xx = x + dx, yy = y + dy;
+          if (xx < 0 || yy < 0 || xx >= width || yy >= height) continue;
+          const j = yy * width + xx;
+          if (data[j * 4 + 3] === 0 || spill[j]) continue;
+          rs += data[j * 4]; gs += data[j * 4 + 1]; bs += data[j * 4 + 2]; c++;
+        }
+        if (c) {
+          let r = Math.round(rs / c), g = Math.round(gs / c), b = Math.round(bs / c);
+          if (isChromaKey(r, g, b)) g = Math.min(g, Math.max(r, b));
+          fill.push([i, r, g, b]);
+        }
+      }
+    }
+    if (!fill.length) break;
+    for (const [i, r, g, b] of fill) {
+      data[i * 4] = r; data[i * 4 + 1] = g; data[i * 4 + 2] = b; data[i * 4 + 3] = 255;
+      spill[i] = 0;
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    const p = i * 4;
+    if (spill[i]) {
+      data[p] = data[p + 1] = data[p + 2] = data[p + 3] = 0;
+      continue;
+    }
+    if (data[p + 3] === 0) continue;
+    if (!isChromaKey(data[p], data[p + 1], data[p + 2]) || inPalette(data[p], data[p + 1], data[p + 2], palette)) continue;
+    data[p + 1] = Math.min(data[p + 1], Math.max(data[p], data[p + 2]));
+  }
+  return { data, width, height };
+}
+
 export function contentBox(frame: Rgba): { x0: number; y0: number; x1: number; y1: number } | null {
   const { data, width, height } = frame;
   let x0 = width, y0 = height, x1 = -1, y1 = -1;

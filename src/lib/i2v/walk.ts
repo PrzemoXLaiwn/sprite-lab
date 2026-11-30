@@ -7,7 +7,7 @@ import ffmpeg from "ffmpeg-static";
 import sharp from "sharp";
 import { AnimationQualityError } from "@/lib/image/animation-qa";
 import { encodeGif, type AnimationResult } from "@/lib/image/animation";
-import { addedParts, chooseCycle, contentBox, greenRimCount, isSideView, keyAndClean, type Rgba } from "./postprocess";
+import { addedParts, chooseCycle, contentBox, isSideView, keyAndClean, keyPixelCount, removeInteriorKey, sourcePalette, type Rgba } from "./postprocess";
 import { sideProfile, walkClip } from "./provider";
 
 export interface I2vWalkInput {
@@ -94,15 +94,16 @@ export async function makeI2vWalk(input: I2vWalkInput): Promise<{ anim: Animatio
   const profile = await profileOrSource(input.reference, input.deadline);
   const still = await onGreen(profile.png);
   const clip = await walkClip(still, input.deadline);
-  const keyed = await framesFrom(clip.mp4);
+  const palette = sourcePalette(await rgbaOf(input.reference));
+  const keyed = (await framesFrom(clip.mp4)).map((frame) => removeInteriorKey(frame, palette));
   const cycle = chooseCycle(keyed);
   if (!cycle.found || cycle.indices.length < 8) {
     throw new AnimationQualityError(cycle.reason || "walk cycle did not move");
   }
   const order = reverseIfMoonwalk(keyed, cycle.indices);
   const chosen = order.map((i) => keyed[i]);
-  const green = chosen.reduce((n, f) => n + greenRimCount(f), 0);
-  if (green > 0) throw new AnimationQualityError("green outline left on the walk");
+  const green = chosen.reduce((n, frame) => n + keyPixelCount(frame, palette), 0);
+  if (green > 0) throw new AnimationQualityError("green screen left inside the walk");
   const pngs = await Promise.all(chosen.map(pngOf));
   const meta = await sharp(pngs[0]).metadata();
   const fw = meta.width ?? 1;
