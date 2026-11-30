@@ -109,6 +109,15 @@ describe("makeAnimation time budget (smooth, 6 frames)", () => {
     expect(out.anim.frameCount).toBe(6);
   });
 
+  it("direction redraw says how many figures the previous sheet contained", async () => {
+    const rotate4 = ROTATIONS.find((r) => r.id === "rotate4")!;
+    latencies.push(15_000, 15_000);
+    extractCounts.push(6, 4);
+    await makeRotation({ reference: Buffer.from("ref"), prompt: "tabby cat", pixel: false, rotation: rotate4, characterTurnaround: true, deadline: workDeadline(T0) });
+    expect(gridPrompts[1]).toMatch(/6 separate figures/);
+    expect(gridPrompts[1]).toMatch(/exactly 4/i);
+  });
+
   it("character turnaround asks for four standing views, not a spin", async () => {
     const rotate4 = ROTATIONS.find((r) => r.id === "rotate4")!;
     latencies.push(15_000);

@@ -101,7 +101,8 @@ export async function extractFrames(gridImage: Buffer, cols: number, rows: numbe
   // the flood-fill tolerance, only partly eaten by two fringe passes) stayed
   // as a light outline on every frame.
   repairMatte(full);
-  removeSpecks(full, 24);
+  // A 1024 sheet: 24px. A 2048 pounce sheet was leaving 30–60px dot clusters.
+  removeSpecks(full, Math.max(24, Math.round(full.width * full.height * 0.000015)));
 
   // 2. Find the frames. Models don't always keep the requested layout (a 3×2
   // request can come back as 3/2/3), so detect sprites by the white gaps
@@ -122,6 +123,7 @@ export async function extractFrames(gridImage: Buffer, cols: number, rows: numbe
   const out: (Frame & { absX: number; absY: number })[] = [];
   for (const piece of pieces) {
     dropIntruders(piece.raw);
+    removeDetachedSpecks(piece.raw);
     const b = bounds(piece.raw);
     if (!b) continue; // the model left a cell empty — skip it rather than flash a blank frame
     const sprite = crop(piece.raw, b.x0, b.y0, b.x1 - b.x0 + 1, b.y1 - b.y0 + 1);
@@ -828,6 +830,33 @@ function removeGridLines(raw: Raw) {
 /** Clear connected specks smaller than `minSize` pixels (keying noise). */
 function removeSpecks(raw: Raw, minSize: number) {
   for (const c of components(raw)) if (c.size < minSize) for (const p of c.pixels) raw.data[p * 4 + 3] = 0;
+}
+
+/**
+ * Dots left under a character after keying: short, light, and not a paw.
+ * A detached foot is taller than this, so it stays.
+ */
+export function removeDetachedSpecks(raw: Raw): void {
+  const comps = components(raw);
+  if (comps.length < 2) return;
+  const main = comps.reduce((a, b) => (a.size >= b.size ? a : b));
+  const span = (pixels: number[]) => {
+    let y0 = raw.height, y1 = -1;
+    for (const p of pixels) {
+      const y = Math.floor(p / raw.width);
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+    return { y0, y1, h: y1 < 0 ? 0 : y1 - y0 + 1 };
+  };
+  const bodyH = span(main.pixels).h;
+  const maxH = Math.max(5, Math.round(bodyH * 0.08));
+  const maxMass = Math.max(40, Math.round(main.size * 0.01));
+  for (const c of comps) {
+    if (c === main) continue;
+    const h = span(c.pixels).h;
+    if (c.size <= maxMass && h <= maxH) for (const p of c.pixels) raw.data[p * 4 + 3] = 0;
+  }
 }
 
 /**

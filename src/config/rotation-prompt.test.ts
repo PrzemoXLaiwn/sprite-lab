@@ -27,6 +27,12 @@ describe("buildRotationPrompt", () => {
     expect(p).toMatch(/at most one eighth of the page width/);
   });
 
+  it("redraw names the wrong figure count from the previous sheet", () => {
+    const p = buildRotationPrompt({ directions: 4, cols: 4, rows: 1, pixel: true, subject: "a knight", strict: true, found: 6 });
+    expect(p).toMatch(/had 6 separate figures/);
+    expect(p).toMatch(/exactly 4/);
+  });
+
   it("8 directions: two rows of four, nothing left empty", () => {
     const r = ROTATIONS.find((x) => x.id === "rotate8")!;
     expect([r.cols, r.rows]).toEqual([4, 2]);

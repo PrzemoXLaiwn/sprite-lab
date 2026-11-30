@@ -183,7 +183,7 @@ export function buildWalkRowPrompt(opts: { pixel: boolean; subject: string; view
   ].join("\n");
 }
 
-export function buildRotationPrompt(opts: { directions: 4 | 8; cols: number; rows: number; pixel: boolean; subject: string; strict?: boolean }): string {
+export function buildRotationPrompt(opts: { directions: 4 | 8; cols: number; rows: number; pixel: boolean; subject: string; strict?: boolean; found?: number }): string {
   const style = opts.pixel ? "pixel art" : "2D game art";
   const names = DIRECTION_NAMES[opts.directions];
   const empty = opts.cols * opts.rows - names.length;
@@ -201,7 +201,9 @@ export function buildRotationPrompt(opts: { directions: 4 | 8; cols: number; row
     empty > 0 ? `Leave the last ${empty === 1 ? "place" : empty + " places"} empty.` : "",
     ...(opts.strict
       ? [
-          "The previous sheet was rejected. Draw the page again, with smaller figures and wider gaps.",
+          opts.found && opts.found !== names.length
+            ? `The previous sheet was rejected: it had ${opts.found} separate figures and this task needs exactly ${names.length}.`
+            : "The previous sheet was rejected. Draw the page again, with smaller figures and wider gaps.",
           "Each figure is at most one eighth of the page width, and the white gap between two figures is wider than a figure. No figure touches another.",
           opts.rows === 1
             ? "One row only. Do not draw a second row, a duplicate, or a mirror."
@@ -456,21 +458,25 @@ export function buildWalkCyclePrompt(opts: {
  * A model sheet of standing views. Not a spin: the character does not rotate
  * through in-between angles. Each cell is a different camera direction.
  */
-export function buildCharacterTurnaroundPrompt(opts: { pixel: boolean; subject: string; strict?: boolean }): string {
+export function buildCharacterTurnaroundPrompt(opts: { pixel: boolean; subject: string; strict?: boolean; found?: number }): string {
   const style = opts.pixel ? "pixel art" : "2D game art";
   return [
-    `Using the reference image, draw a character turnaround of EXACTLY this same ${style} character (${opts.subject.slice(0, 180)}).`,
+    `Using the reference image, draw exactly four standing portraits of this same ${style} character (${opts.subject.slice(0, 180)}).`,
     "This is NOT an animation and NOT a spin. The character stands still in one neutral pose. Only the camera moves. Do not show the character rotating around its own axis, and do not draw in-between angles of a turn.",
     "Same individual in every view: same species, colours, markings, proportions and size. One character per view, never two.",
-    "Layout: ONE row of exactly 4 standing views, left to right, each figure small, with a white gap wider than a figure between them. Every view is the same height and stands on the same ground line.",
+    "Exactly four figures. Do not draw the left side. Do not draw a second three-quarter view. Do not add the reference as a fifth figure.",
+    "Layout: ONE row of exactly 4 standing views, left to right. Each figure is at most one sixth of the page width, with a white gap wider than a figure between neighbours so no two views touch. Every view is the same height and stands on the same ground line.",
     "View 1: front, facing the viewer. Show the full width of the chest, both sides of the head, and both front legs. Not a thin edge.",
     "View 2: three-quarter view, turned about 45 degrees toward screen-right. Both eyes can show. This is a standing angle, not a frame of a spin.",
     "View 3: pure right side profile, facing the right edge. If the reference is a side view, this view matches that reference.",
     "View 4: back, facing away. Show the full back of the head and the body, not a paper-thin torso.",
     ...(opts.strict
       ? [
-          "The previous sheet was rejected because it looked like a spin or showed the wrong character.",
-          "Draw four different camera directions of the same standing character. Count the figures. There must be exactly 4.",
+          opts.found && opts.found !== 4
+            ? `The previous sheet was rejected: it contained ${opts.found} separate figures. Draw exactly 4, smaller, with a wider white gap.`
+            : "The previous sheet was rejected. Draw the page again with smaller figures and wider gaps.",
+          "Each figure is at most one eighth of the page width. One row only. Do not draw a second row, a left-facing view, or a fifth figure.",
+          "Before finishing, count the figures. There must be exactly 4.",
         ]
       : []),
     "Plain flat solid pure white background. No grid, boxes, labels, text, arrows, ground, shadows or motion blur.",

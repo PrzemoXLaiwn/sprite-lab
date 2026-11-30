@@ -305,6 +305,9 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
   let views: Frame[] = [];
   let prompt = basePrompt;
   let lastErr: unknown;
+  // Preview, 30 Nov 2026: both retries kept the same wrong count (3, then 6).
+  // The redraw has to say how many figures came back.
+  let foundCount = 0;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt === 0 && !canStartRequiredPass(deadline)) throw new AnimationTimeBudgetError("direction");
     if (attempt > 0 && !canStartOptionalPass(deadline, r.size)) break;
@@ -312,9 +315,9 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
     // The identical prompt never salvaged a rotate8 sheet in production (0 of 6).
     // The redraw asks for fewer, smaller, more separated figures.
     if (attempt > 0 && input.characterTurnaround) {
-      prompt = buildCharacterTurnaroundPrompt({ pixel: input.pixel, subject: input.prompt, strict: true });
+      prompt = buildCharacterTurnaroundPrompt({ pixel: input.pixel, subject: input.prompt, strict: true, found: foundCount });
     } else if (attempt > 0 && r.kind === "views") {
-      prompt = buildRotationPrompt({ directions: r.directions, cols: r.cols, rows: r.rows, pixel: input.pixel, subject: input.prompt, strict: true });
+      prompt = buildRotationPrompt({ directions: r.directions, cols: r.cols, rows: r.rows, pixel: input.pixel, subject: input.prompt, strict: true, found: foundCount });
     }
     let found: Frame[];
     try {
@@ -337,6 +340,7 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
       console.warn("[Rotate] Redraw failed, keeping the first attempt:", err instanceof Error ? err.message : err);
       break;
     }
+    foundCount = found.length;
     if (attemptScore(found, expected, acceptable) > attemptScore(views, expected, acceptable)) views = found;
     if (acceptable(views)) break;
     console.warn(`[Rotate] Views look wrong (${found.length}/${expected}, ${viewRejectReason(found, expected)}) — attempt ${attempt + 1}`);

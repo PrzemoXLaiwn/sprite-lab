@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import sharp from "sharp";
-import { assembleAnimation, type Frame } from "./animation";
+import { assembleAnimation, removeDetachedSpecks, type Frame } from "./animation";
 import {
   assessAnimationFrames,
   contentBox,
@@ -24,6 +24,26 @@ function paint(w: number, h: number, rects: [number, number, number, number][]):
   }
   return { data, width: w, height: h };
 }
+
+describe("stray specks", () => {
+  it("removes a dot cluster under the body and keeps a detached paw", () => {
+    const w = 48, h = 70;
+    const data = Buffer.alloc(w * h * 4);
+    const fill = (x0: number, y0: number, x1: number, y1: number) => {
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+        const i = (y * w + x) * 4;
+        data[i] = 200; data[i + 1] = 100; data[i + 2] = 40; data[i + 3] = 255;
+      }
+    };
+    fill(12, 4, 36, 48);
+    fill(0, 28, 4, 46);
+    fill(22, 58, 25, 61);
+    removeDetachedSpecks({ data, width: w, height: h });
+    expect(data[(59 * w + 23) * 4 + 3]).toBe(0);
+    expect(data[(36 * w + 1) * 4 + 3]).toBe(255);
+    expect(data[(20 * w + 20) * 4 + 3]).toBe(255);
+  });
+});
 
 describe("animation frame QA", () => {
   it("counts two separated figures and ignores a small tail", () => {
