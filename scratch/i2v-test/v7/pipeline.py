@@ -281,15 +281,55 @@ def foot_span(alpha: np.ndarray) -> float:
     return float(cols[-1] - cols[0])
 
 
+def pose_sig(alpha: np.ndarray) -> np.ndarray | None:
+    mask = alpha > 0
+    ys, xs = np.where(mask)
+    if len(xs) < 30:
+        return None
+    crop = mask[int(ys.min()):int(ys.max()) + 1, int(xs.min()):int(xs.max()) + 1]
+    small = np.array(Image.fromarray((crop.astype(np.uint8) * 255)).resize((24, 32), Image.Resampling.BOX)) > 40
+    return small.astype(np.float32)
+
+
+def pose_delta(a: np.ndarray | None, b: np.ndarray | None) -> float:
+    if a is None or b is None:
+        return 1.0
+    return float(np.mean(np.abs(a - b)))
+
+
+def sample_continuous(poses: list[np.ndarray | None], start: int, end: int, thresh: float) -> list[int]:
+    """Walk the raw frames. Step ahead only while the pose change stays under the jump threshold."""
+    picked = [start]
+    i = start
+    while i < end:
+        best = i + 1
+        j = i + 1
+        while j <= end and j - i <= 2 and pose_delta(poses[i], poses[j]) <= thresh:
+            best = j
+            j += 1
+        picked.append(min(end, best))
+        i = picked[-1]
+        if len(picked) > 60:
+            break
+    if picked[-1] != end:
+        picked.append(end)
+    return picked
+
+
 def choose_cycle(alphas: list[np.ndarray]) -> tuple[list[int], dict]:
+    """One contiguous gait, then frames whose pose never jumps. The last frame matches the first."""
+    poses = [pose_sig(a) for a in alphas]
+    consecutive = [pose_delta(poses[i], poses[i + 1]) for i in range(len(poses) - 1)]
+    typical = float(np.percentile(consecutive, 90)) if consecutive else 0.05
+    thresh = max(0.11, typical * 1.15)
     spans = np.array([foot_span(a) for a in alphas], np.float32)
-    folds = np.array([paw_fold(a) or 0.0 for a in alphas], np.float32)
     if len(spans) < 12 or float(np.ptp(spans)) < 8:
-        return list(range(min(12, len(spans)))), {"found": False, "reason": "feet do not separate into a step", "separation": round(float(np.ptp(spans)) if len(spans) else 0, 1)}
+        picked = list(range(min(12, len(spans))))
+        return picked, {"found": False, "reason": "feet do not separate into a step", "separation": round(float(np.ptp(spans)) if len(spans) else 0, 1), "ratio": 0.0, "frames": picked}
     smooth = np.convolve(spans, np.ones(5) / 5, mode="same")
     span = float(np.ptp(smooth))
     height = float(np.percentile(smooth, 80))
-    peaks = []
+    peaks: list[int] = []
     for i in range(2, len(smooth) - 2):
         if smooth[i] < height or smooth[i] < smooth[i - 1] or smooth[i] < smooth[i + 1]:
             continue
@@ -300,19 +340,52 @@ def choose_cycle(alphas: list[np.ndarray]) -> tuple[list[int], dict]:
         if peaks and float(smooth[peaks[-1]:i + 1].min()) > smooth[peaks[-1]] - span * 0.25:
             continue
         peaks.append(i)
-    window = list(range(len(spans)))
-    if len(peaks) >= 3:
-        window = list(range(peaks[0], peaks[2] + 1))
-    elif len(peaks) >= 2:
-        window = list(range(peaks[0], peaks[1] + 1))
-    # A folded paw is an outlier, not a whole clip whose feet point a little back.
-    median = float(np.median(folds))
-    bad = {i for i, f in enumerate(folds) if f < median - 8 and f < 0}
-    clean = [i for i in window if i not in bad]
-    if len(clean) < 8:
-        clean = window
-    count = min(12, len(clean))
-    picked = [clean[int(round(k * (len(clean) - 1) / max(1, count - 1)))] for k in range(count)]
+    candidates: list[tuple[float, list[int], int]] = []
+    limits = []
+    for i, start in enumerate(peaks):
+        if i + 2 < len(peaks):
+            limits.append(peaks[i + 2])
+        if i + 1 < len(peaks):
+            limits.append(peaks[i + 1])
+    for start, limit in zip(peaks, limits) if False else [(peaks[i], far) for i, p0 in enumerate(peaks) for far in ([peaks[i + 2]] if i + 2 < len(peaks) else []) + ([peaks[i + 1]] if i + 1 < len(peaks) else [])]:
+        if limit - start < 8:
+            continue
+        lo = start + max(8, int((limit - start) * 0.55))
+        hi = min(len(poses) - 1, limit + 3)
+        if lo > hi:
+            continue
+        end = min(range(lo, hi + 1), key=lambda e: pose_delta(poses[start], poses[e]))
+        seq = sample_continuous(poses, start, end, thresh)
+        jumps = [pose_delta(poses[a], poses[b]) for a, b in zip(seq, seq[1:])]
+        if jumps and max(jumps) > thresh * 1.15:
+            continue
+        loop = pose_delta(poses[start], poses[end])
+        full = 0 if any(abs(limit - p) <= 2 for p in peaks[peaks.index(start) + 2:peaks.index(start) + 3]) else 1
+        # Prefer a two-step cycle, then a seamless loop, then a larger step.
+        rank = full * 10 + loop * 5 - span / 1000
+        candidates.append((rank, seq, end))
+    if not candidates:
+        best: tuple[float, list[int], int] | None = None
+        last = len(poses) - 1
+        for start in range(0, max(1, last - 8)):
+            hi = min(last, start + 28)
+            lo = min(hi, start + 8)
+            end = min(range(lo, hi + 1), key=lambda e: pose_delta(poses[start], poses[e]))
+            seq = sample_continuous(poses, start, end, thresh)
+            if len(seq) < 8:
+                continue
+            jumps = [pose_delta(poses[a], poses[b]) for a, b in zip(seq, seq[1:])]
+            if jumps and max(jumps) > thresh * 1.15:
+                continue
+            loop = pose_delta(poses[start], poses[end])
+            rank = loop
+            if best is None or rank < best[0]:
+                best = (rank, seq, end)
+        if best is None:
+            end = min(last, 12)
+            best = (1.0, list(range(0, end + 1)), end)
+        candidates.append(best)
+    _, picked, end = min(candidates, key=lambda item: item[0])
     # Right-facing: after a plant the front foot moves left. A positive slide is a moonwalk.
     fronts = []
     for i in picked:
@@ -324,17 +397,24 @@ def choose_cycle(alphas: list[np.ndarray]) -> tuple[list[int], dict]:
         y1 = int(ys.max())
         foot = np.where(mask[max(0, y1 - 4):y1 + 1].any(0))[0]
         fronts.append(float(foot[-1]) if len(foot) else 0.0)
-    slides = [fronts[i] - fronts[i - 1] for i in range(1, len(fronts))]
+    raw = [fronts[i] - fronts[i - 1] for i in range(1, len(fronts))]
+    limit = max(8.0, float(np.ptp(fronts)) * 0.35) if fronts else 8.0
+    slides = [s for s in raw if abs(s) < limit]
     reversed_order = bool(slides) and float(np.sum(slides)) > 0 and float(np.mean(np.abs(slides))) > 1
     if reversed_order:
         picked = list(reversed(picked))
+    jumps = [pose_delta(poses[a], poses[b]) for a, b in zip(picked, picked[1:])]
+    loop = pose_delta(poses[picked[0]], poses[picked[-1]])
     return picked, {
-        "found": len(peaks) >= 2 and span >= 12,
+        "found": len(peaks) >= 2 and span >= 12 and (not jumps or max(jumps) <= thresh * 1.15),
         "peaks": peaks[:8],
         "separation": round(span, 1),
         "ratio": round(span / max(1.0, float(np.median(smooth))), 3),
         "reversed": reversed_order,
-        "droppedFolds": sorted(bad),
+        "loopDelta": round(loop, 3),
+        "maxStepDelta": round(max(jumps), 3) if jumps else 0,
+        "jumpThreshold": round(thresh, 3),
+        "end": end,
     }
 
 
@@ -343,7 +423,29 @@ def key_frame(rgb: np.ndarray) -> np.ndarray:
     return pp.clean_rim(np.dstack([rgb, alpha]), passes=2)
 
 
-def render(name: str, model: str, video: Path, source: Path, alphas_index: list[int], rgbs: list[np.ndarray]) -> dict:
+def kill_residual_green(rgba: np.ndarray) -> np.ndarray:
+    """Peel a few pixels of green screen that survive the rim pass, including a thick fringe."""
+    rgb = rgba[:, :, :3].copy()
+    alpha = rgba[:, :, 3].copy()
+    for _ in range(6):
+        near = ndimage.binary_dilation(alpha == 0, iterations=2)
+        kill = near & (alpha > 0) & pp.greenish_mask(rgb)
+        if not kill.any():
+            break
+        alpha[kill] = 0
+        rgb[kill] = 0
+    rgb[alpha == 0] = 0
+    return np.dstack([rgb, alpha])
+
+
+def gentle_size(keyed_h: int, source_h: int) -> int:
+    """Keep the video frame unless it is far larger than the drawing. Never upscale, never a tiny grid."""
+    if source_h <= 0 or keyed_h <= int(source_h * 1.35):
+        return keyed_h
+    return int(min(keyed_h, max(source_h, int(keyed_h * 0.85))))
+
+
+def render(name: str, model: str, video: Path, source: Path, alphas_index: list[int], rgbs: list[np.ndarray], out_root: Path | None = None) -> dict:
     keyed = [key_frame(rgbs[i]) for i in alphas_index]
     shifts = pp.lock_shifts(keyed)
     boxes = [pp.content_box(f[:, :, 3]) for f in keyed]
@@ -366,32 +468,36 @@ def render(name: str, model: str, video: Path, source: Path, alphas_index: list[
     src = np.array(Image.open(source).convert("RGB"))
     src_mask = figure_mask(src)
     ys, xs = np.where(src_mask)
-    target_h = int(ys.max() - ys.min() + 1) if len(ys) else placed[0].shape[0]
-    target_h = int(np.clip(target_h, 96, 420))
+    source_h = int(ys.max() - ys.min() + 1) if len(ys) else placed[0].shape[0]
     palette = np.unique(src[src_mask].reshape(-1, 3), axis=0).astype(np.uint8)
-    if len(palette) > 48:
-        palette = None  # painterly: keep the keyed colours
+    # A long palette is kept as exact source colours, never k-means.
+    # A tiny palette remaps the whole frame and is the heavy quantize, so it is not applied.
+    if len(palette) < 40 or len(palette) > 64:
+        palette = None
     frames = []
     qa = []
     clips = 0
     for canvas in placed:
         im = Image.fromarray(canvas, "RGBA")
-        tw = max(8, int(round(im.width * target_h / im.height)))
-        im = im.resize((tw, target_h), Image.Resampling.NEAREST)
+        target_h = gentle_size(im.height, source_h)
+        if target_h != im.height:
+            tw = max(8, int(round(im.width * target_h / im.height)))
+            im = im.resize((tw, target_h), Image.Resampling.NEAREST)
         arr = np.array(im)
         if palette is not None:
             rgb = pp.nearest(arr[:, :, :3], palette)
         else:
             rgb = arr[:, :, :3]
         alpha = pp.hard_alpha(arr[:, :, 3])
-        pre = np.dstack([rgb, alpha])
-        rgba = pp.clean_rim(pre, passes=4)
+        rgba = kill_residual_green(pp.clean_rim(np.dstack([rgb, alpha]), passes=4))
+        rgba = kill_residual_green(pp.clean_rim(rgba, passes=2))
         after = pp.qa_rim(rgba[:, :, :3], rgba[:, :, 3])
         if prop_clips(rgba[:, :, :3], rgba[:, :, 3]):
             clips += 1
         qa.append(list(after))
         frames.append(rgba)
-    dest = V7 / name / model.replace(":", "-").replace("@", "-")
+    root = out_root or V7
+    dest = root / name / model.replace(":", "-").replace("@", "-")
     write_gifs(frames, dest)
     return {"qa": qa, "propClipFrames": clips, "frameSize": [int(frames[0].shape[1]), int(frames[0].shape[0])], "dir": str(dest)}
 
