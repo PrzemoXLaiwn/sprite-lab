@@ -96,8 +96,10 @@ function profilePrompt(spec: { pixel: boolean; subject: string }): string {
   const style = spec.pixel ? "pixel art, hard edges, the same limited palette, no anti-aliasing, no extra detail" : "the same illustration style and palette";
   return [
     `Using the reference image, draw ${spec.subject}.`,
-    "One figure only. Full side profile facing the right edge. Mid-stride neutral pose: both legs visible and separate, both feet on the ground, arms in a walking rest.",
-    `Keep the same character. Do not redesign the costume, face, weapons or colours. ${style}.`,
+    "ONE figure. A strict side profile facing the RIGHT edge of the picture. The nose points right. Only one eye is visible. The tail, shield or cape is behind the body, on the left. The weapon points right, in front of the body.",
+    "Not a front view. Not a three-quarter view. Do not draw both eyes. Do not turn the head toward the viewer.",
+    "Mid-stride: both legs visible and apart, both feet on the ground.",
+    `Same character, do not redesign the costume, face, weapons or colours. ${style}.`,
     "Plain flat solid white background. No text, no ground, no shadow, no scenery, no second figure.",
   ].join(" ");
 }
@@ -259,9 +261,12 @@ export async function GET(request: Request) {
       const fetched = await fetch(image, { signal: AbortSignal.timeout(30_000) });
       if (!fetched.ok) return NextResponse.json({ error: `profile download ${fetched.status}` }, { status: 502 });
       const png = Buffer.from(await fetched.arrayBuffer());
+      const flipped = url.searchParams.get("flip") === "1"
+        ? await sharp(png).flop().png().toBuffer()
+        : png;
       const canvasW = model === "vidu:3@2" ? 720 : 640;
       const canvasH = model === "vidu:3@2" ? 1280 : 640;
-      const still = await greenStill(png, canvasW, canvasH);
+      const still = await greenStill(flipped, canvasW, canvasH);
       const uploaded = await uploadStill(apiKey, still);
       if ("error" in uploaded) {
         return NextResponse.json({ status: "error", action, sprite, model, error: uploaded.error, cost: uploaded.cost, videoURL: null }, { status: 502, ...noStore });
