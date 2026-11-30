@@ -1,0 +1,41 @@
+{
+  "roundCapUsd": 1.0,
+  "model": "prunaai:p-video@2-pro",
+  "settings": {
+    "resolution": "480p",
+    "duration": 5,
+    "mode": "cost",
+    "promptUpsampling": "off",
+    "firstEqualsLast": true
+  },
+  "clips": [
+    {
+      "name": "cat",
+      "reused": true,
+      "taskUUID": "a21b9154-e6a3-4451-8b0c-a6e9a9ee0957",
+      "costUsd": 0.0517,
+      "note": "previous round"
+    },
+    {
+      "name": "dog",
+      "taskUUID": "3c9841f0-074a-450b-ad8d-b60b11449b06",
+      "costUsd": 0.0517
+    },
+    {
+      "name": "knight",
+      "taskUUID": "5ff976b9-a897-4276-b693-5be5c19a9f0b",
+      "costUsd": 0.0517
+    },
+    {
+      "name": "witch",
+      "taskUUID": "95125ae2-4aab-47ee-8fd8-e1236d94294b",
+      "costUsd": 0.0517
+    },
+    {
+      "name": "fox",
+      "taskUUID": "bc2e84b9-2b4a-420d-baaa-7dfdbb1e2a62",
+      "costUsd": 0.0517
+    }
+  ],
+  "thisRoundUsd": 0.2068
+}

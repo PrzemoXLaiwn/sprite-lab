@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
+from scipy import ndimage
 
 QA_THRESHOLD = 8
 KEY = np.array([0, 255, 0], np.int16)
@@ -131,79 +132,56 @@ def dist_to_palette(rgb: np.ndarray, palette: np.ndarray) -> np.ndarray:
 
 def flood_outside(alpha: np.ndarray) -> np.ndarray:
     """True for transparent pixels reachable from the border."""
-    h, w = alpha.shape
-    outside = np.zeros((h, w), bool)
-    stack = []
-    for x in range(w):
-        stack.append((x, 0))
-        stack.append((x, h - 1))
-    for y in range(h):
-        stack.append((0, y))
-        stack.append((w - 1, y))
-    while stack:
-        x, y = stack.pop()
-        if x < 0 or y < 0 or x >= w or y >= h or outside[y, x] or alpha[y, x] > 0:
-            continue
-        outside[y, x] = True
-        stack.extend(((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)))
-    return outside
+    empty = alpha == 0
+    labels, _ = ndimage.label(empty)
+    border = np.unique(np.concatenate([labels[0, :], labels[-1, :], labels[:, 0], labels[:, -1]]))
+    border = border[border != 0]
+    return np.isin(labels, border)
 
 
 def clear_components(mask: np.ndarray, keep_if_touches_outside: np.ndarray | None, max_area: int) -> np.ndarray:
-    """Return pixels of `mask` that belong to a component to delete."""
-    h, w = mask.shape
-    seen = np.zeros_like(mask, bool)
+    """Pixels of `mask` in an enclosed component no larger than `max_area`."""
+    labels, n = ndimage.label(mask)
     kill = np.zeros_like(mask, bool)
-    ys, xs = np.where(mask)
-    for y0, x0 in zip(ys.tolist(), xs.tolist()):
-        if seen[y0, x0]:
+    if n == 0:
+        return kill
+    touch = ndimage.binary_dilation(keep_if_touches_outside) if keep_if_touches_outside is not None else np.zeros_like(mask)
+    for i in range(1, n + 1):
+        comp = labels == i
+        if int(comp.sum()) > max_area:
             continue
-        stack = [(x0, y0)]
-        seen[y0, x0] = True
-        comp = []
-        touches = False
-        while stack:
-            x, y = stack.pop()
-            comp.append((x, y))
-            for nx, ny in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
-                if nx < 0 or ny < 0 or nx >= w or ny >= h:
-                    touches = True
-                    continue
-                if keep_if_touches_outside is not None and keep_if_touches_outside[ny, nx]:
-                    touches = True
-                if mask[ny, nx] and not seen[ny, nx]:
-                    seen[ny, nx] = True
-                    stack.append((nx, ny))
-        if (not touches) and len(comp) <= max_area:
-            for x, y in comp:
-                kill[y, x] = True
+        if comp[0].any() or comp[-1].any() or comp[:, 0].any() or comp[:, -1].any():
+            continue
+        if touch is not None and np.any(comp & touch):
+            continue
+        kill[comp] = True
     return kill
 
 
 def interior_color(rgb: np.ndarray, alpha: np.ndarray) -> np.ndarray:
     """For every pixel, the color of the most interior opaque neighbor in a 5x5."""
-    h, w = rgb.shape[:2]
-    score = np.zeros((h, w), np.uint8)
+    h, w = alpha.shape
     opaque = alpha > 0
-    for dy in (-1, 0, 1):
-        for dx in (-1, 0, 1):
-            if dx == 0 and dy == 0:
-                continue
-            score[max(0, dy):h + min(0, dy), max(0, dx):w + min(0, dx)] += opaque[max(0, -dy):h - min(0, dy), max(0, -dx):w - min(0, dx)]
+    score = np.zeros((h, w), np.int16)
+    if h > 2 and w > 2:
+        core = score[1:-1, 1:-1]
+        o = opaque
+        core += o[:-2, 1:-1] + o[2:, 1:-1] + o[1:-1, :-2] + o[1:-1, 2:]
+        core += o[:-2, :-2] + o[:-2, 2:] + o[2:, :-2] + o[2:, 2:]
     best_s = np.full((h, w), -1, np.int16)
     best = rgb.copy()
     for dy in range(-2, 3):
         for dx in range(-2, 3):
             if dx == 0 and dy == 0:
                 continue
-            ys = slice(max(0, dy), h + min(0, dy))
-            xs = slice(max(0, dx), w + min(0, dx))
-            src_y = slice(max(0, -dy), h - min(0, dy))
-            src_x = slice(max(0, -dx), w - min(0, dx))
-            sc = score[src_y, src_x].astype(np.int16)
-            ok = opaque[src_y, src_x] & (sc > best_s[ys, xs])
-            best_s[ys, xs] = np.where(ok, sc, best_s[ys, xs])
-            best[ys, xs] = np.where(ok[:, :, None], rgb[src_y, src_x], best[ys, xs])
+            y0, x0 = max(0, dy), max(0, dx)
+            sy0, sx0 = max(0, -dy), max(0, -dx)
+            hh = min(h - y0, h - sy0)
+            ww = min(w - x0, w - sx0)
+            sc = score[sy0:sy0 + hh, sx0:sx0 + ww]
+            ok = opaque[sy0:sy0 + hh, sx0:sx0 + ww] & (sc > best_s[y0:y0 + hh, x0:x0 + ww])
+            best_s[y0:y0 + hh, x0:x0 + ww] = np.where(ok, sc, best_s[y0:y0 + hh, x0:x0 + ww])
+            best[y0:y0 + hh, x0:x0 + ww] = np.where(ok[:, :, None], rgb[sy0:sy0 + hh, sx0:sx0 + ww], best[y0:y0 + hh, x0:x0 + ww])
     return best
 
 
@@ -332,7 +310,9 @@ def choose_loop(frames: list[np.ndarray]) -> tuple[list[int], dict]:
     # frames here are RGB
     n = len(frames)
     dist = [float(np.abs(thumbs[i] - thumbs[0]).mean()) for i in range(n)]
-    start = max(8, n // 12)
+    peak = max(range(1, n - 1), key=lambda i: dist[i])
+    # Cut after the stride has happened, so the opening pose is not chosen as the loop point.
+    start = max(peak, max(8, n // 12))
     end = max(start + 1, n - max(6, n // 10))
     window = list(range(start, end))
     cut = min(window, key=lambda i: dist[i]) if window else n - 1
@@ -376,12 +356,17 @@ def extract(video: Path, dest: Path) -> list[Path]:
 
 
 def process(name: str, video: Path, source: Path, out: Path) -> dict:
+    print(f"[{name}] load", flush=True)
     src = load_rgba(source)
     pixel, scale, colors = pixel_scale(src)
+    print(f"[{name}] style pixel={pixel} scale={scale} colors={len(colors)}", flush=True)
     palette = palette_for(src, pixel, colors)
+    print(f"[{name}] palette {len(palette)}", flush=True)
     paths = extract(video, Path("/tmp/i2v/extract") / name)
+    print(f"[{name}] frames {len(paths)}", flush=True)
     rgbs = [np.array(Image.open(p).convert("RGB")) for p in paths]
     idxs, loop = choose_loop(rgbs)
+    print(f"[{name}] loop {loop}", flush=True)
     keyed = []
     before = []
     for i in idxs:
@@ -446,13 +431,12 @@ def process(name: str, video: Path, source: Path, out: Path) -> dict:
     counts_after = []
     fixed = []
     for frame, pre in zip(final, before):
-        pre_final = qa_count(frame[:, :, :3], frame[:, :, 3], palette if pixel else opaque_colors(src))
-        # painterly uses the source colors only as a loose reference; key colors always count
+        pre_final = qa_count(frame[:, :, :3], frame[:, :, 3], palette)
         cur = frame
         after = pre_final
         if after > QA_THRESHOLD:
-            cur = fix_offenders(cur, palette if pixel else opaque_colors(src))
-            after = qa_count(cur[:, :, :3], cur[:, :, 3], palette if pixel else opaque_colors(src))
+            cur = fix_offenders(cur, palette)
+            after = qa_count(cur[:, :, :3], cur[:, :, 3], palette)
         counts_before.append(int(pre_final))
         counts_after.append(int(after))
         fixed.append(cur)
