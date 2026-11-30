@@ -25,11 +25,15 @@ vi.mock("@/lib/billing/ledger", () => ({ canSpend: () => true }));
 const extractCounts: number[] = [];
 // Frames from the looser background key. Empty means "no better cut".
 const looseCounts: number[] = [];
+/** When set, the next extractFrames call returns these frames instead of stubs. */
+const scriptedExtracts: unknown[][] = [];
 
 vi.mock("@/lib/image/animation", () => {
   const frame = () => ({ data: Buffer.alloc(4), width: 10, height: 20 });
   return {
     extractFrames: vi.fn(async (_img: Buffer, cols: number, rows: number, opts?: { tolerance?: number }) => {
+      const scripted = scriptedExtracts.shift();
+      if (scripted) return scripted;
       if (opts?.tolerance) return Array.from({ length: looseCounts.shift() ?? 0 }, frame);
       return Array.from({ length: extractCounts.shift() ?? cols * rows }, frame);
     }),
@@ -43,8 +47,21 @@ vi.mock("@/lib/image/animation", () => {
 });
 
 import { makeAnimation, makeRotation, normalizeViewHeights, viewsLookRight } from "./animation-service";
+import { mirrorFrame, placeCardinalViews, withMirroredLeft } from "@/lib/image/walk-lock";
+import { AnimationQualityError } from "@/lib/image/animation-qa";
 import { AnimationTimeBudgetError, workDeadline } from "./animation-budget";
 import { ROTATIONS } from "@/config/animations";
+
+function sprite(w: number, h: number, rects: [number, number, number, number][]) {
+  const data = Buffer.alloc(w * h * 4);
+  for (const [x0, y0, x1, y1] of rects) {
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const i = (y * w + x) * 4;
+      data[i] = 210; data[i + 1] = 120; data[i + 2] = 40; data[i + 3] = 255;
+    }
+  }
+  return { data, width: w, height: h };
+}
 
 const T0 = new Date("2026-10-21T12:00:00Z").getTime();
 const input = (deadline: number) => ({
@@ -70,6 +87,7 @@ describe("makeAnimation time budget (smooth, 6 frames)", () => {
     gridThrows.length = 0;
     extractCounts.length = 0;
     looseCounts.length = 0;
+    scriptedExtracts.length = 0;
   });
   afterEach(() => vi.useRealTimers());
 
@@ -90,6 +108,25 @@ describe("makeAnimation time budget (smooth, 6 frames)", () => {
     expect(out.smoothed).toBe(false);
     expect(gridCalls).toHaveLength(3);
     expect(out.anim.frameCount).toBe(6);
+  });
+
+  it("direction redraw says how many figures the previous sheet contained", async () => {
+    const rotate4 = ROTATIONS.find((r) => r.id === "rotate4")!;
+    latencies.push(15_000, 15_000);
+    extractCounts.push(6, 4);
+    await makeRotation({ reference: Buffer.from("ref"), prompt: "tabby cat", pixel: false, rotation: rotate4, characterTurnaround: true, deadline: workDeadline(T0) });
+    expect(gridPrompts[1]).toMatch(/6 separate figures/);
+    expect(gridPrompts[1]).toMatch(/exactly 4/i);
+  });
+
+  it("character turnaround asks for four standing views, not a spin", async () => {
+    const rotate4 = ROTATIONS.find((r) => r.id === "rotate4")!;
+    latencies.push(15_000);
+    extractCounts.push(4);
+    await makeRotation({ reference: Buffer.from("ref"), prompt: "tabby cat, side view", pixel: false, rotation: rotate4, characterTurnaround: true, deadline: workDeadline(T0) });
+    expect(gridPrompts[0]).toMatch(/facing the viewer/);
+    expect(gridPrompts[0]).toMatch(/facing away/);
+    expect(gridPrompts[0]).not.toMatch(/three-quarter/);
   });
 
   it("direction sheet: a page with more figures than directions is redrawn, not trimmed to the first four", async () => {
@@ -177,6 +214,31 @@ describe("makeAnimation time budget (smooth, 6 frames)", () => {
     expect(viewsLookRight([box(12), box(180), box(50), box(190)], 4)).toBe(false);
     expect(viewsLookRight([box(40), box(180), box(50, 100, true), box(190)], 4)).toBe(false);
     expect(viewsLookRight([box(40), box(180), box(50, 40), box(190)], 4)).toBe(false);
+    // Every view collapsed to a thin torso, against a wide side-on reference.
+    expect(viewsLookRight([box(24, 100), box(28, 100), box(22, 100), box(26, 100)], 4, 1.5)).toBe(false);
+    expect(viewsLookRight([box(40), box(180), box(50), box(190)], 4, 1.5)).toBe(true);
+    // e97f214: a side-view cat, and the model only drew front and back (the
+    // profile is the original, the left view is mirrored). Different heights,
+    // neither as wide as the reference. That pair must be kept.
+    const side = { data: Buffer.alloc(48 * 24 * 4), width: 48, height: 24 };
+    side.data[0] = 9;
+    const front = { data: Buffer.alloc(20 * 40 * 4), width: 20, height: 40 };
+    const back = { data: Buffer.alloc(22 * 30 * 4), width: 22, height: 30 };
+    expect(viewsLookRight([front, back], 2, side.width / side.height, false)).toBe(true);
+    const placed = placeCardinalViews("right", side, ["front", "back"], [front, back]);
+    const sheet = withMirroredLeft(placed!);
+    expect(sheet.map((f) => f.width)).toEqual([20, 48, 22, 48]);
+    expect(Buffer.compare(sheet[3].data, mirrorFrame(sheet[1]).data)).toBe(0);
+    expect(sheet[3].data[(48 - 1) * 4]).toBe(9);
+  });
+
+  it("does not ship a sheet with two characters in a frame or the wrong frame count", async () => {
+    const doubled = () => Array.from({ length: 6 }, () => sprite(80, 48, [[2, 4, 30, 44], [48, 4, 76, 44]]));
+    scriptedExtracts.push(doubled(), doubled());
+    latencies.push(10_000, 10_000);
+    await expect(makeAnimation({ ...input(workDeadline(T0)), motion: "pounce", anchor: "ground" })).rejects.toBeInstanceOf(AnimationQualityError);
+    expect(gridCalls).toHaveLength(2);
+    expect(gridPrompts[1]).toMatch(/previous sheet was rejected/);
   });
 
   it("scales direction views that are only a little smaller onto one height", async () => {

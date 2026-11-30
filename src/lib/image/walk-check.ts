@@ -107,3 +107,64 @@ export function walkRowScore(frames: Raw[]): number {
   const s = walkRowStats(frames);
   return s.strideRange * 2 + s.legChange;
 }
+
+/**
+ * A side-view quadruped walk alternates a wide contact (one diagonal planted,
+ * paws far apart) with a narrower passing pose, and the two contacts are not
+ * the same drawing. Either phase may come first.
+ */
+export function quadrupedGaitAlternates(frames: Raw[]): boolean {
+  if (frames.length < 4) return !walkRowFrozen(frames, "side");
+  const spreads = frames.map(strideOf);
+  let even = 0, odd = 0;
+  for (let i = 0; i < spreads.length; i++) {
+    if (i % 2 === 0) even += spreads[i];
+    else odd += spreads[i];
+  }
+  const evenMean = even / Math.ceil(spreads.length / 2);
+  const oddMean = odd / Math.floor(spreads.length / 2);
+  if (Math.abs(evenMean - oddMean) < 0.04) return false;
+  const legs = frames.map(legSet);
+  let change = 0;
+  for (let i = 0; i < legs.length; i++) change += difference(legs[i], legs[(i + 1) % legs.length]);
+  if (change / legs.length < 0.22) return false;
+  // The opposite contact has to be a different pair, not the same pose repeated.
+  if (difference(legs[0], legs[2]) < 0.18) return false;
+  return true;
+}
+
+/**
+ * A hard horizontal cut through the body: the paste-torso walk left a seam
+ * where the original chest met the generated legs. A real outline changes
+ * colour gradually; a seam is one row much sharper than the rows around it,
+ * or a transparent gap across the torso.
+ */
+export function hasHorizontalSeam(f: Raw): boolean {
+  const b = opaqueBounds(f);
+  if (!b || b.h < 16) return false;
+  const y0 = b.y0 + Math.round(b.h * 0.28);
+  const y1 = Math.min(b.y1 - 1, b.y0 + Math.round(b.h * 0.72));
+  const diffs: number[] = [];
+  const span = b.x1 - b.x0 + 1;
+  for (let y = y0; y <= y1; y++) {
+    let sum = 0, n = 0, gap = 0, opaque = 0;
+    for (let x = b.x0; x <= b.x1; x++) {
+      const i = (y * f.width + x) * 4;
+      const above = ((y - 1) * f.width + x) * 4;
+      const here = f.data[i + 3] > ALPHA;
+      const up = f.data[above + 3] > ALPHA;
+      if (here) opaque++;
+      if (here && up) {
+        sum += Math.abs(f.data[i] - f.data[above]) + Math.abs(f.data[i + 1] - f.data[above + 1]) + Math.abs(f.data[i + 2] - f.data[above + 2]);
+        n++;
+      } else if (here !== up) gap++;
+    }
+    if (gap > span * 0.45 && opaque > span * 0.12) return true;
+    diffs.push(n ? sum / n : 0);
+  }
+  if (diffs.length < 3) return false;
+  const sorted = [...diffs].sort((p, q) => p - q);
+  const med = sorted[Math.floor(sorted.length / 2)] ?? 0;
+  const peak = Math.max(...diffs);
+  return peak > 90 && peak > med * 3 + 30;
+}

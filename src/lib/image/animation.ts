@@ -15,6 +15,7 @@
 // =============================================================================
 
 import sharp from "sharp";
+import { feetAnchor, outputPaintedSize, outputPixelGrid } from "./animation-qa";
 import { repairMatte } from "./matte-qa";
 import { keySpriteBackground } from "./sprite-postprocess";
 
@@ -49,10 +50,22 @@ export type FrameAnchor = "ground" | "air" | "cell" | "center";
 export interface AssembleOptions {
   pixel: boolean;
   frameSize?: number;
+  /**
+   * Smallest delivered frame height — the source sprite's height. When set,
+   * the sheet is never scaled below it (pixel art only by whole pixels).
+   * Omit to keep the legacy fixed `frameSize` (256).
+   */
+  minFrameHeight?: number;
   fps?: number;
   anchor?: FrameAnchor;
   /** Line bodies up frame to frame (default true). Off for rotation sheets. */
   alignBodies?: boolean;
+  /**
+   * Keep the character at the size it was drawn. Pad up to minFrameHeight
+   * instead of scaling the sprite to fill the frame, and never crop a limb
+   * that sticks out — the frame grows.
+   */
+  keepPixels?: boolean;
 }
 
 /**
@@ -94,7 +107,8 @@ export async function extractFrames(gridImage: Buffer, cols: number, rows: numbe
   // the flood-fill tolerance, only partly eaten by two fringe passes) stayed
   // as a light outline on every frame.
   repairMatte(full);
-  removeSpecks(full, 24);
+  // A 1024 sheet: 24px. A 2048 pounce sheet was leaving 30–60px dot clusters.
+  removeSpecks(full, Math.max(24, Math.round(full.width * full.height * 0.000015)));
 
   // 2. Find the frames. Models don't always keep the requested layout (a 3×2
   // request can come back as 3/2/3), so detect sprites by the white gaps
@@ -115,6 +129,7 @@ export async function extractFrames(gridImage: Buffer, cols: number, rows: numbe
   const out: (Frame & { absX: number; absY: number })[] = [];
   for (const piece of pieces) {
     dropIntruders(piece.raw);
+    removeDetachedSpecks(piece.raw);
     const b = bounds(piece.raw);
     if (!b) continue; // the model left a cell empty — skip it rather than flash a blank frame
     const sprite = crop(piece.raw, b.x0, b.y0, b.x1 - b.x0 + 1, b.y1 - b.y0 + 1);
@@ -221,12 +236,20 @@ export async function assembleAnimation(sprites: Frame[], opts: AssembleOptions)
     switch (anchor) {
       case "center": return { raw, ax: raw.width / 2, ay: raw.height / 2 };
       case "cell": return { raw, ax: raw.cell!.x, ay: raw.cell!.y };
-      case "air": return { raw, ax: footCenter(raw), ay: raw.cell!.y };
-      default: return { raw, ax: footCenter(raw), ay: raw.height };
+      case "air": return { raw, ax: feetAnchor(raw).ax, ay: raw.cell!.y };
+      // Feet on one baseline, torso on one vertical line. A stepping paw
+      // must not drag the whole body sideways between frames.
+      default: {
+        const a = feetAnchor(raw);
+        return { raw, ax: a.ax, ay: a.ay };
+      }
     }
   });
   if (placed.length < 2) throw new Error("Too few frames found in the animation sheet");
-  if ((anchor === "ground" || anchor === "air") && opts.alignBodies !== false) alignBodies(placed);
+  // Air keeps the drawn height, so only the torso is lined up sideways.
+  // Ground already uses the feet anchor above; a second overlap pass was
+  // pulling frames back apart when the pose changed.
+  if (anchor === "air" && opts.alignBodies !== false) alignBodies(placed);
   if (anchor === "air") {
     // Lowest frame sits on the baseline; the rest keep their height above it
     const lowest = Math.min(...placed.map((p) => p.ay - p.raw.height));
@@ -255,16 +278,53 @@ export async function assembleAnimation(sprites: Frame[], opts: AssembleOptions)
     return out;
   });
 
-  // Every frame is a fresh drawing, so brightness and tint drift a little
-  // between frames ("boiling"). Pull each frame's colour statistics to the
-  // animation's median so the whole loop shares one look.
-  matchColours(aligned);
+  // Colour matching repaints a locked torso differently every frame. Skip it
+  // when the pixels must stay the reference.
+  if (!opts.keepPixels) matchColours(aligned);
 
-  // 4. Scale: frame height = frameSize, width follows the canvas
+  // 4. Scale. Legacy callers pin the canvas to frameSize (256). A source height
+  // keeps that many pixels: painted art is scaled to it, pixel art only by
+  // whole pixels, and neither path goes below the source. keepPixels pads
+  // instead of scaling, and lets the frame grow so a step is not cropped.
   const frames: Buffer[] = [];
   let frameW: number;
   let frameH: number;
-  if (pixel) {
+  if (opts.keepPixels) {
+    const minH = Math.max(canvasH, opts.minFrameHeight ?? 0);
+    const minW = Math.max(canvasW, opts.minFrameHeight ?? 0);
+    frameW = minW;
+    frameH = minH;
+    const dx = Math.round((frameW - canvasW) / 2);
+    const dy = Math.round((frameH - canvasH) / 2);
+    for (const f of aligned) {
+      const padded = blank(frameW, frameH);
+      blit(f, padded, dx, dy);
+      frames.push(await fromRaw(padded).png().toBuffer());
+    }
+  } else if (opts.minFrameHeight && opts.minFrameHeight > 0) {
+    if (pixel) {
+      const sized = outputPixelGrid(canvasW, canvasH, opts.minFrameHeight);
+      frameW = sized.frameW;
+      frameH = sized.frameH;
+      const small = aligned.map((f) => boxDownsample(f, sized.sampleW, sized.sampleH));
+      const palette = sharedPalette(small, 32);
+      for (const f of small) {
+        quantize(f, palette);
+        const png = sized.frameW === sized.sampleW && sized.frameH === sized.sampleH
+          ? await fromRaw(f).png().toBuffer()
+          : await fromRaw(f).resize(sized.frameW, sized.frameH, { kernel: "nearest", fit: "fill" }).png().toBuffer();
+        frames.push(png);
+      }
+    } else {
+      const sized = outputPaintedSize(canvasW, canvasH, opts.minFrameHeight);
+      frameW = sized.frameW;
+      frameH = sized.frameH;
+      for (const f of aligned) {
+        hardenAlpha(f);
+        frames.push(await fromRaw(f).resize(frameW, frameH, { kernel: "lanczos3", fit: "fill" }).png().toBuffer());
+      }
+    }
+  } else if (pixel) {
     // Average down onto one shared pixel grid, then snap to one palette. The
     // averaging also swallows the model's soft anti-aliased edges.
     const gridH = Math.min(PIXEL_GRID, canvasH);
@@ -788,6 +848,33 @@ function removeGridLines(raw: Raw) {
 /** Clear connected specks smaller than `minSize` pixels (keying noise). */
 function removeSpecks(raw: Raw, minSize: number) {
   for (const c of components(raw)) if (c.size < minSize) for (const p of c.pixels) raw.data[p * 4 + 3] = 0;
+}
+
+/**
+ * Dots left under a character after keying: short, light, and not a paw.
+ * A detached foot is taller than this, so it stays.
+ */
+export function removeDetachedSpecks(raw: Raw): void {
+  const comps = components(raw);
+  if (comps.length < 2) return;
+  const main = comps.reduce((a, b) => (a.size >= b.size ? a : b));
+  const span = (pixels: number[]) => {
+    let y0 = raw.height, y1 = -1;
+    for (const p of pixels) {
+      const y = Math.floor(p / raw.width);
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+    return { y0, y1, h: y1 < 0 ? 0 : y1 - y0 + 1 };
+  };
+  const bodyH = span(main.pixels).h;
+  const maxH = Math.max(5, Math.round(bodyH * 0.08));
+  const maxMass = Math.max(40, Math.round(main.size * 0.01));
+  for (const c of comps) {
+    if (c === main) continue;
+    const h = span(c.pixels).h;
+    if (c.size <= maxMass && h <= maxH) for (const p of c.pixels) raw.data[p * 4 + 3] = 0;
+  }
 }
 
 /**

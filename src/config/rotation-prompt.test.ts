@@ -14,6 +14,7 @@ describe("buildRotationPrompt", () => {
     expect(p).toMatch(/same individual/);
     expect(p).toMatch(/Scale lock/);
     expect(p).toMatch(/Do not zoom/);
+    expect(p).toMatch(/paper-thin/);
     expect(p).not.toMatch(/previous sheet was rejected/);
     expect(p).not.toMatch(/Leave the last/);
   });
@@ -24,6 +25,12 @@ describe("buildRotationPrompt", () => {
     expect(p).toMatch(/One row only/);
     expect(p).toMatch(/There must be exactly 4/);
     expect(p).toMatch(/at most one eighth of the page width/);
+  });
+
+  it("redraw names the wrong figure count from the previous sheet", () => {
+    const p = buildRotationPrompt({ directions: 4, cols: 4, rows: 1, pixel: true, subject: "a knight", strict: true, found: 6 });
+    expect(p).toMatch(/had 6 separate figures/);
+    expect(p).toMatch(/exactly 4/);
   });
 
   it("8 directions: two rows of four, nothing left empty", () => {

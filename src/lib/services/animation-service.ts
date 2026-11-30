@@ -31,13 +31,32 @@ import {
   buildInbetweenPrompt,
   buildTileAnimationPrompt,
   buildRotationPrompt,
+  buildOtherViewsPrompt,
+  buildWalkCyclePrompt,
+  CARDINAL_VIEWS,
+  referenceFacing,
+  type CardinalView,
   buildWalkSetPrompt,
   buildWalkRowPrompt,
+  pouncePoses,
+  walkCyclePoses,
   type RotationOption,
   gridFor,
   type MotionAnchor,
 } from "@/config/animations";
-import { walkRowFrozen, walkRowScore } from "@/lib/image/walk-check";
+import {
+  AnimationQualityError,
+  assessAnimationFrames,
+  framesMeasurable,
+  multiSubjectIndexes,
+  normalizeFrameScale,
+  referenceContentAspect,
+  scaleModeFor,
+  type ScaleMode,
+} from "@/lib/image/animation-qa";
+import { hasHorizontalSeam, quadrupedGaitAlternates, walkRowFrozen, walkRowScore } from "@/lib/image/walk-check";
+import { contentBox, cutoutFromWhite, dropDuplicateView, dropLightExtra, isSameProfile, matchCharacterHeight, placeCardinalViews, withMirroredLeft } from "@/lib/image/walk-lock";
+import { dehaloFrames } from "@/lib/image/halo";
 import { canSpend } from "@/lib/billing/ledger";
 import {
   AnimationTimeBudgetError,
@@ -71,6 +90,11 @@ export interface MakeAnimationInput {
    * The route passes workDeadline(request start); defaults to one from now.
    */
   deadline?: number;
+  /**
+   * Height of the sprite the user uploaded. Delivered frames are at least this
+   * tall (pixel art: whole-pixel scale only). Omit in tests that stub assembly.
+   */
+  sourceHeight?: number;
 }
 
 export interface MakeAnimationOutput {
@@ -102,19 +126,34 @@ export async function makeAnimation(input: MakeAnimationInput): Promise<MakeAnim
     motion: input.motion,
     frameCount: option.frames,
   });
-  const prompt = buildAnimationPrompt({
+  const quadruped = plan.bodyType === "quadruped" || /\b(cat|kitten|dog|wolf|fox|lion|tiger|horse|quadruped)\b/i.test(`${plan.subject} ${input.prompt}`);
+  const gaitView = walkViewFor(input.prompt);
+  // Canonical phases, not the planner's free-form sentences. The image model
+  // was drawing a shuffle or a spin when the pose text was vague.
+  const scripted = isWalkMotion(input.motion)
+    ? walkCyclePoses(option.frames, quadruped ? "quadruped" : "biped", gaitView)
+    : /\bpounce\b/i.test(input.motion)
+      ? pouncePoses(option.frames)
+      : null;
+  const built = (strict: boolean) => buildAnimationPrompt({
     motion: input.motion,
     pixel: input.pixel,
     subject: plan.subject || input.prompt,
     cols: option.cols,
     rows: option.rows,
-    frames: plan.frames,
+    frames: scripted ?? plan.frames,
     consistency: plan.consistency,
+    bodyType: quadruped ? "quadruped" : plan.bodyType,
+    strict,
   });
-  // Things that hover never stand on a baseline: keep their bob
+  let prompt = built(false);
+  // Things that hover never stand on a baseline: keep their bob.
+  // A pounce that stays pinned to the ground loses the leap.
   let anchor = input.anchor;
+  if (anchor === "ground" && /\bpounce\b/i.test(input.motion)) anchor = "air";
   if (anchor === "ground" && (plan.bodyType === "floating" || plan.bodyType === "winged" || plan.bodyType === "aquatic" || plan.bodyType === "effect")) anchor = "air";
   if (anchor === "ground" && (plan.bodyType === "object" || plan.bodyType === "ui")) anchor = "center";
+  const scale = scaleModeFor(input.motion, anchor);
 
   // Key poses. The model sometimes breaks the layout (merged or missing
   // poses, a drawn grid) — check the frames and redraw once before giving up.
@@ -127,7 +166,9 @@ export async function makeAnimation(input: MakeAnimationInput): Promise<MakeAnim
     if (attempt > 0 && !canSpend(passPrice(option.size))) break;
     let found: Frame[];
     try {
-      const keyGrid = await generateAnimationGrid({ prompt, reference: input.reference, size: option.size, deadline });
+      const usePrompt = attempt > 0 ? built(true) : prompt;
+      prompt = usePrompt;
+      const keyGrid = await generateAnimationGrid({ prompt: usePrompt, reference: input.reference, size: option.size, deadline });
       cost += keyGrid.cost;
       input.onGrid?.("keys", keyGrid.image);
       found = fitFrames(await extractFrames(keyGrid.image, option.cols, option.rows), option.frames);
@@ -138,43 +179,75 @@ export async function makeAnimation(input: MakeAnimationInput): Promise<MakeAnim
       break;
     }
     if (frameScore(found, option.frames) > frameScore(keys, option.frames)) keys = found;
-    if (framesLookRight(keys, option.frames)) break;
+    if (posesAcceptable(keys, option.frames, scale)) break;
     console.warn(`[Animate] Key frames look wrong (${found.length}/${option.frames}) — attempt ${attempt + 1}`);
+  }
+  if (!posesAcceptable(keys, option.frames, scale)) {
+    const qa = framesMeasurable(keys) ? assessAnimationFrames(keys, option.frames, scale) : null;
+    throw new AnimationQualityError(qa?.reasons.join("; ") || `found ${keys.length} of ${option.frames} frames`);
   }
   const baseFps = option.frames >= 9 ? 12 : option.frames >= 6 ? 10 : 8;
 
-  // Walks and runs where the legs barely move (measured: a quarter of 4-frame
-  // walks in Oct 2026): one redraw with every stride pose spelled out
+  // Walks and runs where the legs barely move, or a quadruped cycle that
+  // doesn't alternate diagonals: one redraw with the stride spelled out.
+  // A horizontal seam (the rejected torso paste) is refused the same way.
   let stiffWalk = false;
   const walkView = isWalkMotion(input.motion) ? walkViewFor(input.prompt) : null;
-  if (walkView && keys.length >= 3 && walkRowFrozen(keys, walkView)) {
+  const walkUnusable = () => walkRowFrozen(keys, walkView!)
+    || (quadruped && walkView === "side" && !quadrupedGaitAlternates(keys))
+    || keys.some(hasHorizontalSeam);
+  if (walkView && keys.length >= 3 && framesMeasurable(keys) && walkUnusable()) {
     stiffWalk = true;
-    if (option.frames === 4 && canStartOptionalPass(deadline, 1024) && canSpend(PRICE.grid1024)) {
+    if (canStartOptionalPass(deadline, option.size) && canSpend(passPrice(option.size))) {
       try {
         console.warn(`[Animate] Stiff ${walkView} walk — redrawing the stride`);
-        const grid = await generateAnimationGrid({ prompt: buildWalkRowPrompt({ pixel: input.pixel, subject: plan.subject || input.prompt, view: walkView }), reference: await frameOnWhite(keys[0]), size: 1024, deadline });
+        const grid = await generateAnimationGrid({
+          prompt: buildWalkCyclePrompt({
+            pixel: input.pixel,
+            subject: plan.subject || input.prompt,
+            view: walkView,
+            frames: option.frames,
+            cols: option.cols,
+            rows: option.rows,
+            body: quadruped ? "quadruped" : "biped",
+          }),
+          reference: await frameOnWhite(keys[0]),
+          size: option.size,
+          deadline,
+        });
         cost += grid.cost;
         input.onGrid?.("keys", grid.image);
-        const found = fitFrames(await extractFrames(grid.image, 2, 2), 4);
-        if (framesLookRight(found, 4)) {
+        const found = fitFrames(await extractFrames(grid.image, option.cols, option.rows), option.frames);
+        if (posesAcceptable(found, option.frames, scale)) {
           const k = median(keys.map((f) => f.height)) / median(found.map((f) => f.height));
           const redrawn = await Promise.all(found.map((f) => scaleFrame(f, k, input.pixel)));
-          if (walkRowScore(redrawn) > walkRowScore(keys)) keys = redrawn;
+          const usable = (frames: Frame[]) => !walkRowFrozen(frames, walkView)
+            && !(quadruped && walkView === "side" && !quadrupedGaitAlternates(frames))
+            && !frames.some(hasHorizontalSeam);
+          if (usable(redrawn) || walkRowScore(redrawn) > walkRowScore(keys)) keys = redrawn;
         }
       } catch (err) {
         console.warn("[Animate] Stride redraw failed:", err instanceof Error ? err.message : err);
       }
-      stiffWalk = walkRowFrozen(keys, walkView);
+      stiffWalk = walkUnusable();
+    }
+    // A walk that still doesn't step, or still has a seam, is not delivered.
+    if (stiffWalk) {
+      const seam = keys.some(hasHorizontalSeam);
+      throw new AnimationQualityError(seam ? "walk had a seam across the body" : "walk cycle did not move");
     }
   }
 
+  const posed = await dehaloFrames(await poseFrames(keys, input.pixel, scale), input.reference, input.pixel);
+  const sizeOpts = deliverySize(input.sourceHeight);
+
   if (!input.smooth) {
-    const anim = await assembleAnimation(keys, { pixel: input.pixel, frameSize: 256, fps: baseFps, anchor });
+    const anim = await assembleAnimation(posed, { pixel: input.pixel, ...sizeOpts, fps: baseFps, anchor });
     return { anim, plan, prompt, cost, smoothed: false, stiffWalk };
   }
 
   // Smooth: show the assembled key poses to the model, get the in-betweens
-  const keyAnim = await assembleAnimation(keys, { pixel: input.pixel, frameSize: 256, fps: baseFps, anchor });
+  const keyAnim = await assembleAnimation(posed, { pixel: input.pixel, ...sizeOpts, fps: baseFps, anchor });
   const layout = gridFor(keyAnim.frames.length);
   if (!canStartOptionalPass(deadline, layout.size)) {
     console.warn("[Animate] Smoothing skipped: out of time");
@@ -212,9 +285,9 @@ export async function makeAnimation(input: MakeAnimationInput): Promise<MakeAnim
       cost += betweenGrid.cost;
       input.onGrid?.("betweens", betweenGrid.image);
       const betweens = fitFrames(await extractFrames(betweenGrid.image, layout.cols, layout.rows), keys.length);
-      if (!framesLookRight(betweens, keys.length)) throw new Error(`in-betweens don't line up (${betweens.length}/${keys.length})`);
-      const all = await interleave(keys, betweens);
-      const anim = await assembleAnimation(all, { pixel: input.pixel, frameSize: 256, fps: baseFps * 2, anchor });
+      if (!posesAcceptable(betweens, keys.length, scale)) throw new Error(`in-betweens don't line up (${betweens.length}/${keys.length})`);
+      const all = await dehaloFrames(await poseFrames(await interleave(keys, betweens), input.pixel, scale), input.reference, input.pixel);
+      const anim = await assembleAnimation(all, { pixel: input.pixel, ...sizeOpts, fps: baseFps * 2, anchor });
       return { anim, plan, prompt, cost, smoothed: true, stiffWalk };
     } catch (err) {
       console.warn(`[Animate] Smoothing attempt ${attempt + 1} failed:`, err instanceof Error ? err.message : err);
@@ -227,27 +300,60 @@ export async function makeAnimation(input: MakeAnimationInput): Promise<MakeAnim
  * Directional views (4 or 8) of the sprite in one pass. No planner: the
  * directions are the plan. Views share one ground line and scale.
  */
-export async function makeRotation(input: { reference: Buffer; prompt: string; pixel: boolean; rotation: RotationOption; onGrid?: MakeAnimationInput["onGrid"]; deadline?: number }): Promise<{ anim: AnimationResult; prompt: string; cost: number }> {
+export async function makeRotation(input: { reference: Buffer; prompt: string; pixel: boolean; rotation: RotationOption; sourceHeight?: number; characterTurnaround?: boolean; onGrid?: MakeAnimationInput["onGrid"]; deadline?: number }): Promise<{ anim: AnimationResult; prompt: string; cost: number }> {
   const r = input.rotation;
   const deadline = input.deadline ?? workDeadline(Date.now());
-  const basePrompt = r.kind === "walk"
-    ? buildWalkSetPrompt({ pixel: input.pixel, subject: input.prompt })
-    : buildRotationPrompt({ directions: r.directions, cols: r.cols, rows: r.rows, pixel: input.pixel, subject: input.prompt });
+  const aspect = r.kind === "views" ? await referenceContentAspect(input.reference) : 0;
+  // 4 directions: the uploaded sprite already faces one way, so that view is
+  // the original drawing. The model only draws the other three. A 4-across
+  // sheet kept coming back as 5 figures (preview 15:00 UTC, request
+  // 7wt6x-1796050818260-b8edc6b7abc7) and both retries repeated the count.
+  const facing = referenceFacing(input.prompt, aspect);
+  // Left is never drawn. It is the right profile flipped, so a model that
+  // repeats the right side cannot land in frame 4. Preview 2c92d38 did that.
+  const generatedViews: CardinalView[] = facing === "left"
+    ? ["front", "back"]
+    : CARDINAL_VIEWS.filter((v) => v !== facing && v !== "left");
+  const refCutout = r.kind === "views" && r.directions === 4 ? await cutoutFromWhite(input.reference) : null;
+  const basePrompt = refCutout
+    ? buildOtherViewsPrompt({ pixel: input.pixel, subject: input.prompt, views: generatedViews, have: facing })
+    : r.kind === "walk"
+      ? buildWalkSetPrompt({ pixel: input.pixel, subject: input.prompt })
+      : buildRotationPrompt({ directions: r.directions, cols: r.cols, rows: r.rows, pixel: input.pixel, subject: input.prompt });
+  const sheetCols = refCutout ? generatedViews.length : r.cols;
+  const sheetRows = refCutout ? 1 : r.rows;
   // Walk sets: the model draws front, right and back; left is the mirrored right row
-  const expected = r.kind === "walk" ? r.cols * r.rows : r.frames;
-  const acceptable = (frames: Frame[]) => r.kind === "views" ? viewsLookRight(frames, expected) : framesLookRight(frames, expected);
+  const expected = refCutout ? generatedViews.length : r.kind === "walk" ? r.cols * r.rows : r.frames;
+  const frontSlot = generatedViews.indexOf("front");
+  const acceptable = (frames: Frame[]) => {
+    if (r.kind !== "views") return framesLookRight(frames, expected);
+    // Front and back are generated without the side profile, so they will not
+    // match a wide reference. Requiring that match rejected both passes on
+    // e97f214 (2/2, "uneven size") for a sheet that was only those two views.
+    const silhouetteRequired = !(refCutout && (facing === "right" || facing === "left"));
+    if (!viewsLookRight(frames, expected, aspect, silhouetteRequired)) return false;
+    if (framesMeasurable(frames) && multiSubjectIndexes(frames).length > 0) return false;
+    // The front cell must not be a second copy of the side-view reference.
+    if (refCutout && frontSlot >= 0 && frames[frontSlot] && isSameProfile(refCutout, frames[frontSlot])) return false;
+    return true;
+  };
   let cost = 0;
   let views: Frame[] = [];
   let prompt = basePrompt;
   let lastErr: unknown;
+  // Preview, 30 Nov 2026: both retries kept the same wrong count (3, then 6).
+  // The redraw has to say how many figures came back.
+  let foundCount = 0;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt === 0 && !canStartRequiredPass(deadline)) throw new AnimationTimeBudgetError("direction");
     if (attempt > 0 && !canStartOptionalPass(deadline, r.size)) break;
     if (attempt > 0 && !canSpend(passPrice(r.size))) break;
     // The identical prompt never salvaged a rotate8 sheet in production (0 of 6).
     // The redraw asks for fewer, smaller, more separated figures.
-    if (attempt > 0 && r.kind === "views") {
-      prompt = buildRotationPrompt({ directions: r.directions, cols: r.cols, rows: r.rows, pixel: input.pixel, subject: input.prompt, strict: true });
+    if (attempt > 0 && refCutout) {
+      prompt = buildOtherViewsPrompt({ pixel: input.pixel, subject: input.prompt, views: generatedViews, have: facing, strict: true, found: foundCount });
+    } else if (attempt > 0 && r.kind === "views") {
+      prompt = buildRotationPrompt({ directions: r.directions, cols: r.cols, rows: r.rows, pixel: input.pixel, subject: input.prompt, strict: true, found: foundCount });
     }
     let found: Frame[];
     try {
@@ -255,8 +361,13 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
       cost += grid.cost;
       input.onGrid?.("keys", grid.image);
       found = r.kind === "views"
-        ? await readDirectionFrames(grid.image, r.cols, r.rows, expected)
-        : settleDirectionFrames(await extractFrames(grid.image, r.cols, r.rows), expected);
+        ? await readDirectionFrames(grid.image, sheetCols, sheetRows, expected)
+        : settleDirectionFrames(await extractFrames(grid.image, sheetCols, sheetRows), expected);
+      if (refCutout && found.length !== expected) {
+        let repaired = dropLightExtra(found, expected);
+        if (repaired.length !== expected) repaired = dropDuplicateView(repaired.length > expected ? repaired : found, refCutout, expected);
+        if (repaired.length === expected) found = repaired;
+      }
     } catch (err) {
       lastErr = err;
       // A dropped connection on the first pass used to fail the job with no
@@ -270,6 +381,7 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
       console.warn("[Rotate] Redraw failed, keeping the first attempt:", err instanceof Error ? err.message : err);
       break;
     }
+    foundCount = found.length;
     if (attemptScore(found, expected, acceptable) > attemptScore(views, expected, acceptable)) views = found;
     if (acceptable(views)) break;
     console.warn(`[Rotate] Views look wrong (${found.length}/${expected}, ${viewRejectReason(found, expected)}) — attempt ${attempt + 1}`);
@@ -282,7 +394,17 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
     // Never ship a direction sheet with a sliced or missing figure — fail and refund instead
     throw new Error("direction views came back broken (sliced or merged figures)");
   }
-  if (r.kind === "views") views = await normalizeViewHeights(views, input.pixel);
+  if (refCutout) {
+    const kept = dropLightExtra(views, generatedViews.length);
+    if (kept.length !== generatedViews.length) throw new Error(`direction views: ${kept.length} figures, wanted ${generatedViews.length}`);
+    const ordered = placeCardinalViews(facing, refCutout, generatedViews, kept);
+    if (!ordered) throw new Error("direction views: no right profile");
+    const refH = contentBox(refCutout)?.h;
+    views = withMirroredLeft(await matchCharacterHeight(ordered, input.pixel, refH));
+  } else if (r.kind === "views") {
+    views = await normalizeViewHeights(views, input.pixel);
+    if (framesMeasurable(views)) views = await normalizeFrameScale(views, input.pixel);
+  }
   if (r.kind === "walk") {
     // Row redraws only while there's time left before the route's 300 s limit
     const fixed = canStartOptionalPass(deadline, 1024)
@@ -294,7 +416,14 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
   }
   // Every view stands on the same ground line, centred (no body alignment —
   // a side view and a front view don't overlap)
-  const anim = await assembleAnimation(views, { pixel: input.pixel, frameSize: 256, fps: r.kind === "walk" ? 6 : 2, anchor: "ground", alignBodies: false });
+  views = await dehaloFrames(views, input.reference, input.pixel);
+  const anim = await assembleAnimation(views, {
+    pixel: input.pixel,
+    ...deliverySize(input.sourceHeight),
+    fps: r.kind === "walk" ? 6 : 2,
+    anchor: "ground",
+    alignBodies: false,
+  });
   // Walk sets: the classic RPG layout — one row per direction
   if (r.kind === "walk") anim.sheetPng = await gridSheet(anim.frames, r.cols, anim.frameWidth, anim.frameHeight);
   return { anim, prompt, cost };
@@ -401,7 +530,7 @@ async function makeTileAnimation(input: MakeAnimationInput & { deadline: number 
   if (!canStartRequiredPass(input.deadline)) throw new AnimationTimeBudgetError("tile");
   const grid = await generateAnimationGrid({ prompt, reference: input.reference, size: option.size, deadline: input.deadline });
   const frames = await extractTileFrames(grid.image, option.cols, option.rows);
-  const anim = await assembleTileAnimation(frames, { pixel: input.pixel, frameSize: 256, fps: option.frames >= 6 ? 10 : 8 });
+  const anim = await assembleTileAnimation(frames, { pixel: input.pixel, frameSize: input.sourceHeight ?? 256, fps: option.frames >= 6 ? 10 : 8 });
   const plan: AnimationPlan = { bodyType: "tile", subject: input.prompt, consistency: "", frames: [], planned: false };
   return { anim, plan, prompt, cost: grid.cost, smoothed: false };
 }
@@ -461,15 +590,44 @@ function viewRejectReason(frames: Frame[], expected: number): string {
  * of the set and only a real sliver (under a fifth of the wide views) fails.
  * A half figure is still rejected: too short, or a cut through solid pixels.
  */
-export function viewsLookRight(frames: Frame[], expected: number): boolean {
+export function viewsLookRight(frames: Frame[], expected: number, referenceAspect = 0, requireReferenceSilhouette = true): boolean {
   if (frames.length !== expected) return false;
   const sorted = (xs: number[]) => [...xs].sort((a, b) => a - b);
   const heights = sorted(frames.map((f) => f.height));
   const widths = sorted(frames.map((f) => f.width));
-  const upperH = heights[Math.floor(heights.length / 2)];
+  // Two generated views (front and back) use the taller one with a looser
+  // band. With two numbers the old "median" was the taller frame, so a back
+  // view at 75% of the front was refused as uneven.
+  const heightRef = heights.length === 2 ? heights[1] : heights[Math.floor(heights.length / 2)];
+  const heightRatio = heights.length === 2 ? 0.55 : 0.8;
   const upperW = widths[Math.floor(widths.length / 2)];
   const lowerW = widths[Math.floor((widths.length - 1) / 2)];
-  return frames.every((f) => f.height >= upperH * 0.5 && f.width >= upperW * 0.18 && f.width >= lowerW * 0.4 && !isSlicedFrame(f));
+  const sized = frames.every((f) => f.height >= heightRef * heightRatio && f.width >= upperW * 0.18 && f.width >= lowerW * 0.4 && f.width / Math.max(1, f.height) >= 0.2 && !isSlicedFrame(f));
+  if (!sized) return false;
+  // A full sheet whose every view is a thin torso does not match a wide
+  // reference. Skipped when the side profile is the original sprite and is
+  // not in this generated pair.
+  if (!requireReferenceSilhouette || !(referenceAspect > 0.15)) return true;
+  return frames.some((f) => {
+    const aspect = f.width / Math.max(1, f.height);
+    return aspect > referenceAspect * 0.5 && aspect < referenceAspect * 1.85;
+  });
+}
+
+function deliverySize(sourceHeight: number | undefined): { frameSize?: number; minFrameHeight?: number } {
+  return sourceHeight && sourceHeight > 0 ? { minFrameHeight: sourceHeight } : { frameSize: 256 };
+}
+
+/** Standing motions share one height. Attacks and jumps only lose the slight zoom, not a real crouch. */
+async function poseFrames(frames: Frame[], pixel: boolean, scale: ScaleMode): Promise<Frame[]> {
+  if (!framesMeasurable(frames)) return frames;
+  return normalizeFrameScale(frames, pixel, scale);
+}
+
+function posesAcceptable(frames: Frame[], expected: number, scale: ScaleMode): boolean {
+  if (!framesLookRight(frames, expected)) return false;
+  if (!framesMeasurable(frames)) return true;
+  return assessAnimationFrames(frames, expected, scale).ok;
 }
 
 /**

@@ -25,7 +25,7 @@ import {
   SourceCard, RecentAssetPicker, ProcessingOverlay, SourceMissing, Segmented, PageFallback, Elapsed,
   isPixelStyleId, useSourceGeneration, toolErrorMessage, downloadImage, saveBlobAs, type ToolBgModeId,
 } from "@/components/tools/ToolWorkspace";
-import { ANIMATION_FRAME_OPTIONS, DEFAULT_ANIMATION_FRAMES, RIG_CREDITS, RIG_FRAMES, ROTATIONS, rotationFor, supportsRotation, animationCredits, animationFrameOption, animationPresetsFor, rigMotionFor } from "@/config/animations";
+import { ANIMATION_FRAME_OPTIONS, DEFAULT_ANIMATION_FRAMES, RIG_CREDITS, RIG_FRAMES, ROTATIONS, directionSheetForMotion, gamePresetsFor, rotationFor, supportsRotation, animationCredits, animationFrameOption, animationPresetsFor, rigMotionFor } from "@/config/animations";
 import { UploadSpriteButton } from "@/components/generate/UploadSprite";
 import type { SuggestedMotion } from "@/lib/animation-suggest";
 import { fetchImage } from "@/lib/cors-image";
@@ -170,7 +170,7 @@ function AnimatePageContent({ generationId, resultId }: { generationId: string |
       .then((data) => {
         if (!cancelled && data?.ai && Array.isArray(data.motions) && data.motions.length) {
           setSuggested(data.motions);
-          setAction((a) => pinnedMotion.current ? pinnedMotion.current : (a && a !== "custom" && !rotationFor(a) ? "" : a));
+          // Suggestions add extra motions. They must not replace Walk / Idle / the preset the user already has.
         }
       })
       .catch(() => {})
@@ -178,9 +178,18 @@ function AnimatePageContent({ generationId, resultId }: { generationId: string |
     return () => { cancelled = true; };
   }, [generationId]);
 
-  const presets: SuggestedMotion[] = suggested ?? animationPresetsFor(source?.categoryId).map((p) => ({ ...p, loop: p.loop ?? true }));
-  const selected = action || presets[0]?.id || "custom";
-  const selectedPreset = presets.find((p) => p.id === selected);
+  const withLoop = (list: { id: string; label: string; motion: string; loop?: boolean; anchor?: SuggestedMotion["anchor"]; frames?: SuggestedMotion["frames"] }[]): SuggestedMotion[] =>
+    list.map((p) => ({ ...p, loop: p.loop ?? true }));
+  const core = withLoop(gamePresetsFor(source?.categoryId));
+  const catalog = withLoop(animationPresetsFor(source?.categoryId));
+  const pool = suggested ?? catalog;
+  const coreLabels = new Set(core.map((p) => p.label.toLowerCase()));
+  const extras = core.length
+    ? pool.filter((p) => p.id !== "turnaround" && !core.some((c) => c.id === p.id || c.id === p.id.replace(/^ai-/, "")) && !coreLabels.has(p.label.toLowerCase()))
+    : [];
+  const presets: SuggestedMotion[] = core.length ? core : pool;
+  const selected = action || core.find((p) => p.id === "walk")?.id || presets[0]?.id || "custom";
+  const selectedPreset = [...presets, ...extras].find((p) => p.id === selected);
   const isTile = (source?.categoryId ?? "").toUpperCase() === "TILESETS";
   const smoothOn = smooth && !isTile;
 
@@ -216,8 +225,10 @@ function AnimatePageContent({ generationId, resultId }: { generationId: string |
   const rigKind = !isTile && selected !== "custom" ? rigMotionFor(selected, selectedPreset?.label, source?.categoryId, source?.prompt)
     // Pixel-art walks are rigged too (whole-pixel steps); AI frames only as a fallback
     ?? (pixel && /walk/i.test(`${selected} ${selectedPreset?.label ?? ""}`) ? "walk" : null) : null;
-  const rotation = rotationFor(selected);
   const canRotate = supportsRotation(source?.categoryId);
+  // A suggested "Turnaround" is the 4-direction sheet, priced as that sheet.
+  const turnaroundId = rotationFor(selected) ? null : directionSheetForMotion(selectedPreset?.label ?? selected, selected === "custom" ? customMotion : (selectedPreset?.motion ?? ""));
+  const rotation = rotationFor(selected) ?? (turnaroundId && canRotate ? rotationFor(turnaroundId) : null);
   const cost = rotation ? rotation.credits : rigKind ? RIG_CREDITS : animationCredits(frames, smoothOn);
   const rigFrames = rigKind && rigKind in ITEM_FRAMES ? ITEM_FRAMES[rigKind] : pixel ? (rigKind === "walk" ? 4 : 6) : RIG_FRAMES;
   // Frames in the finished sheet, for the summary lines
@@ -532,16 +543,29 @@ function AnimatePageContent({ generationId, resultId }: { generationId: string |
         </Field>
 
         {source && (
-          <Field label={suggesting ? "Motion · tailoring to your sprite…" : suggested ? "Motion · picked for this sprite" : "Motion"}>
+          <Field label="Motion">
             <div className={`grid grid-cols-2 gap-1.5 transition-opacity ${suggesting ? "opacity-60" : ""}`} aria-busy={suggesting || undefined}>
               {[...presets, { id: "custom", label: "Custom…", motion: "" }].map((p) => (
                 <OptionCard key={p.id} active={selected === p.id} onClick={() => setAction(p.id)} disabled={loading}
-                  title={p.motion || "Describe your own motion"} className="min-h-11 px-3 py-2.5">
+                  title={p.id === "custom" ? "Describe your own motion" : p.label} className="min-h-11 px-3 py-2.5">
                   <span className={`text-[13px] font-medium ${selected === p.id ? "text-white" : "text-[#C8CCE8]"}`}>{p.label}</span>
                 </OptionCard>
               ))}
             </div>
-            {selectedPreset && selected !== "custom" && (
+            {extras.length > 0 && (
+              <div className="mt-2">
+                <p className="mb-1.5 text-[11.5px] text-[#9AA1CC]">More for this sprite</p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {extras.map((p) => (
+                    <OptionCard key={p.id} active={selected === p.id} onClick={() => setAction(p.id)} disabled={loading}
+                      title={p.label} className="min-h-11 px-3 py-2.5">
+                      <span className={`text-[13px] font-medium ${selected === p.id ? "text-white" : "text-[#C8CCE8]"}`}>{p.label}</span>
+                    </OptionCard>
+                  ))}
+                </div>
+              </div>
+            )}
+            {selectedPreset && selected !== "custom" && extras.some((p) => p.id === selected) && (
               <p className="mt-2 rounded-lg bg-white/[0.03] px-3 py-2 text-[11.5px] leading-snug text-[#A7ADD4]">{selectedPreset.motion}</p>
             )}
             {selected === "custom" && (
@@ -561,7 +585,7 @@ function AnimatePageContent({ generationId, resultId }: { generationId: string |
         )}
 
         {source && canRotate && (
-          <Field label="Directions · for top-down & isometric games">
+          <Field label="Turnaround" hint="Standing views of this sprite: front, right, back and left. The left view is the right one flipped. Not a walk.">
             <div className="grid grid-cols-1 gap-1.5 min-[400px]:grid-cols-3">
               {ROTATIONS.map((r) => (
                 <OptionCard key={r.id} active={selected === r.id} onClick={() => setAction(r.id)} disabled={loading}>
@@ -682,6 +706,7 @@ function AnimatePageContent({ generationId, resultId }: { generationId: string |
           source || result ? (
             <>
               <Chip>{result ? `${result.frameCount} frames` : "original"}</Chip>
+              {result && <Chip>{result.frameWidth}×{result.frameHeight}</Chip>}
               {pixel && <Chip>pixel art</Chip>}
             </>
           ) : (
