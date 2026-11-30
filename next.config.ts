@@ -6,7 +6,10 @@ const nextConfig: NextConfig = {
   turbopack: { root: __dirname },
   // ST Packs decodes clips with ffmpeg-static: keep the binary out of the bundle and trace it into those functions
   serverExternalPackages: ["ffmpeg-static"],
-  outputFileTracingIncludes: { "/api/st-packs/**": ["./node_modules/ffmpeg-static/ffmpeg*"] },
+  outputFileTracingIncludes: {
+    "/api/st-packs/**": ["./node_modules/ffmpeg-static/ffmpeg*"],
+    "/api/i2v-test": ["./src/app/api/i2v-test/cat-green.png"],
+  },
   // ===========================================
   // IMAGE OPTIMIZATION
   // ===========================================

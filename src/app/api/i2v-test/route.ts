@@ -1,8 +1,9 @@
 // Scratch route for one image-to-video experiment. Delete after the preview
 // call. Refuses production, expires, and never imports billing or the database.
-import { timingSafeEqual, randomUUID } from "node:crypto";
+import { createHash, timingSafeEqual, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { NextResponse } from "next/server";
-import { CAT_GREEN_PNG_BASE64 } from "./cat-green";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -26,6 +27,11 @@ interface RunwareError {
   message?: string;
   taskUUID?: string;
   parameter?: string;
+  cost?: number;
+}
+
+function loadStill(): Buffer {
+  return readFileSync(join(process.cwd(), "src/app/api/i2v-test/cat-green.png"));
 }
 
 interface RunwareBody {
@@ -73,8 +79,7 @@ function jobForAttempt(attempt: "1" | "2" | "3"): Job {
   };
 }
 
-function buildTask(taskUUID: string, job: Job, outputFormat: boolean): Record<string, unknown> {
-  const image = `data:image/png;base64,${CAT_GREEN_PNG_BASE64}`;
+function buildTask(taskUUID: string, job: Job, outputFormat: boolean, image: string): Record<string, unknown> {
   const frameImages =
     job.frameCount === 2
       ? [
@@ -134,7 +139,10 @@ async function poll(apiKey: string, taskUUID: string, model: string) {
   while (Date.now() < deadline) {
     const { json } = await runware(apiKey, [{ taskType: "getResponse", taskUUID }]);
     const { row, err } = pick(json, taskUUID);
-    if (err) return { status: "error" as const, taskUUID, model, error: errorText([err]), cost: null, videoURL: null };
+    if (err) {
+      const cost = costOf(row) ?? (typeof err.cost === "number" ? err.cost : null);
+      return { status: "error" as const, taskUUID, model, error: errorText([err]), cost, videoURL: null, detail: compact(row) };
+    }
     last = row;
     const videoURL = videoOf(row);
     const status = typeof row?.status === "string" ? row.status : undefined;
@@ -158,13 +166,38 @@ async function poll(apiKey: string, taskUUID: string, model: string) {
   };
 }
 
-async function submit(apiKey: string, job: Job) {
+function compact(row: Record<string, unknown> | undefined): Record<string, unknown> | null {
+  if (!row) return null;
+  const out: Record<string, unknown> = {};
+  for (const key of ["taskUUID", "status", "cost", "videoURL", "message", "seed", "progress"]) {
+    if (key in row) out[key] = row[key];
+  }
+  out.keys = Object.keys(row);
+  return out;
+}
+
+async function uploadStill(apiKey: string, still: Buffer): Promise<{ image: string } | { error: string; cost: number | null }> {
+  const taskUUID = randomUUID();
+  const { http, json } = await runware(apiKey, [{
+    taskType: "imageUpload",
+    taskUUID,
+    image: `data:image/png;base64,${still.toString("base64")}`,
+  }]);
+  const { row, err } = pick(json, taskUUID);
+  const imageUUID = typeof row?.imageUUID === "string" ? row.imageUUID : null;
+  if (!err && imageUUID) return { image: imageUUID };
+  const imageURL = typeof row?.imageURL === "string" ? row.imageURL : null;
+  if (!err && imageURL) return { image: imageURL };
+  return { error: err ? errorText([err]) : `image upload HTTP ${http}`, cost: costOf(row) ?? (typeof err?.cost === "number" ? err.cost : null) };
+}
+
+async function submit(apiKey: string, job: Job, image: string) {
   let outputFormat = true;
   let fallback = false;
   let current = job;
   for (let tries = 0; tries < 3; tries++) {
     const taskUUID = randomUUID();
-    const { http, json } = await runware(apiKey, [buildTask(taskUUID, current, outputFormat)]);
+    const { http, json } = await runware(apiKey, [buildTask(taskUUID, current, outputFormat, image)]);
     const { row, err } = pick(json, taskUUID);
     // An empty 2xx body still counts as queued. Poll that id; do not submit again.
     if (!err && http >= 200 && http < 300) {
@@ -202,6 +235,19 @@ export async function GET(request: Request) {
   if (process.env.VERCEL_ENV === "production") {
     return NextResponse.json({ error: "disabled" }, { status: 403, headers: { "Cache-Control": "no-store" } });
   }
+  if (url.searchParams.get("check") === "1") {
+    try {
+      const still = loadStill();
+      return NextResponse.json({
+        bytes: still.length,
+        sha256: createHash("sha256").update(still).digest("hex"),
+        header: still.subarray(0, 8).toString("hex"),
+      }, { headers: { "Cache-Control": "no-store" } });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "image missing";
+      return NextResponse.json({ status: "error", error: message.slice(0, 300) }, { status: 500 });
+    }
+  }
   const apiKey = process.env.RUNWARE_API_KEY;
   if (!apiKey) {
     return NextResponse.json({ error: "RUNWARE_API_KEY is not set on this deployment" }, { status: 500 });
@@ -222,7 +268,14 @@ export async function GET(request: Request) {
       const result = await poll(apiKey, existing, model);
       return NextResponse.json({ ...result, attempt: attemptParam }, { headers: { "Cache-Control": "no-store" } });
     }
-    const submitted = await submit(apiKey, jobForAttempt(attemptParam));
+    const uploaded = await uploadStill(apiKey, loadStill());
+    if ("error" in uploaded) {
+      return NextResponse.json(
+        { status: "error", stage: "upload", error: uploaded.error, cost: uploaded.cost, videoURL: null },
+        { status: 502, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    const submitted = await submit(apiKey, jobForAttempt(attemptParam), uploaded.image);
     if (submitted.error || !submitted.taskUUID) {
       return NextResponse.json(
         { status: "error", error: submitted.error, model: submitted.model, taskUUID: submitted.taskUUID, fallback: submitted.fallback, attempt: attemptParam, cost: null, videoURL: null },
