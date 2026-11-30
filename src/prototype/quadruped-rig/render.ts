@@ -1,7 +1,7 @@
 // Draw one walk frame. Far legs, then the tail, then the body, then the near
 // legs. Every blit is a rigid rotation — the canvas size never changes.
 
-import { blitImage, blitRotated, empty, removeIslands, removeStrayPixels, type BlitStats } from "./raster";
+import { blitImage, blitRotated, closeCracks, empty, removeIslands, removeStrayPixels, type BlitStats } from "./raster";
 import { legRotation, spinePivot, transformBodyPoint } from "./gait";
 import { LEGS, type Image, type LegId, type QuadrupedRig } from "./types";
 import type { Segmented } from "./segment";
@@ -33,8 +33,11 @@ export function renderFrame(parts: Segmented, rig: QuadrupedRig, pose: WalkFrame
 
   add(blitRotated(parts.body, dst, pivot, { x: pivot.x, y: pivot.y + pose.bob }, pose.tilt));
   for (const id of near) add(drawLeg(parts, rig, pose, id, dst));
+  const neck = transformBodyPoint(rig.joints.neck, pivot, pose.bob + pose.headBob, pose.tilt);
+  add(blitRotated(parts.head, dst, rig.joints.neck, neck, pose.tilt + pose.headNod));
+  closeCracks(dst, 8);
   removeStrayPixels(dst);
-  removeIslands(dst, 8);
+  removeIslands(dst, 12);
   return { image: dst, stats: { clipped } };
 }
 

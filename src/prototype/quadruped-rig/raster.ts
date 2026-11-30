@@ -243,6 +243,47 @@ export function removeStrayPixels(image: Image): number {
   return removed;
 }
 
+/** Fill narrow transparent cracks surrounded by fur so a bent knee doesn't tear. */
+export function closeCracks(image: Image, passes = 4): number {
+  const { width: w, height: h, data } = image;
+  let filled = 0;
+  for (let pass = 0; pass < passes; pass++) {
+    const adds: number[] = [];
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const i = (y * w + x) * 4;
+        if (data[i + 3] > 24) continue;
+        let n = 0;
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const j = ((y + dy) * w + (x + dx)) * 4;
+            if (data[j + 3] <= 40) continue;
+            n++;
+            r += data[j];
+            g += data[j + 1];
+            b += data[j + 2];
+          }
+        }
+        if (n < 4) continue;
+        adds.push(x, y, Math.round(r / n), Math.round(g / n), Math.round(b / n));
+      }
+    }
+    for (let k = 0; k < adds.length; k += 5) {
+      const i = (adds[k + 1] * w + adds[k]) * 4;
+      data[i] = adds[k + 2];
+      data[i + 1] = adds[k + 3];
+      data[i + 2] = adds[k + 4];
+      data[i + 3] = 255;
+      filled++;
+    }
+  }
+  return filled;
+}
+
 /** Delete opaque blobs smaller than `minSize`. Whiskers stay, they touch the head. */
 export function removeIslands(image: Image, minSize = 8): number {
   const { width: w, height: h, data } = image;

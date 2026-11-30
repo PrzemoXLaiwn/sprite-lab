@@ -25,7 +25,8 @@ export type Facing = "left" | "right";
 
 export type PoseName = "contact" | "down" | "passing" | "up";
 
-export type StancePair = "fl+br" | "fr+bl";
+/** Lateral-sequence footfall: back-left, front-left, back-right, front-right. */
+export type Footfall = LegId;
 
 export interface Vec {
   x: number;
@@ -64,8 +65,14 @@ export const LEGS: Record<LegId, LegBones> = {
 
 export const LEG_IDS: readonly LegId[] = ["bl", "br", "fl", "fr"];
 
-/** Diagonal pairs step together. FL+BR lead; FR+BL are half a cycle later. */
-export const PAIR_OFFSET: Record<LegId, number> = { fl: 0, br: 0, fr: 4, bl: 4 };
+/**
+ * Lateral sequence. Local phase 0 is the footfall, so these offsets make the
+ * contacts land on frames 0, 2, 4, 6 in the order back-left, front-left,
+ * back-right, front-right.
+ */
+export const FOOTFALL_OFFSET: Record<LegId, number> = { bl: 0, fl: 6, br: 4, fr: 2 };
+
+export const FOOTFALL_ORDER: readonly LegId[] = ["bl", "fl", "br", "fr"];
 
 export interface Image {
   width: number;

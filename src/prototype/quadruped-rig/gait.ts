@@ -1,27 +1,27 @@
 // =============================================================================
 // Quadruped walk cycle
 // =============================================================================
-// Eight frames, seamless. Diagonal pairs alternate: FL+BR, then FR+BL.
-// Each pair hits contact → down → passing → up. Stance paws stay on the
-// ground line; swing paws lift. Knees (hind) only bend forward, elbows
-// (front) only bend backward — the digitigrade cat convention.
+// Eight frames, seamless. Lateral-sequence walk: each foot falls alone, in
+// the order back-left, front-left, back-right, front-right. A planted paw
+// travels backward at one steady speed (the in-place ground speed) and stays
+// on the ground line. Knees bend forward, elbows backward.
 
 import { angleDelta, dist, segmentAngle } from "./raster";
 import {
   LEGS,
   LEG_IDS,
-  PAIR_OFFSET,
+  FOOTFALL_OFFSET,
+  FOOTFALL_ORDER,
   WALK_FRAME_COUNT,
   type Facing,
   type LegId,
   type PoseName,
   type QuadrupedRig,
-  type StancePair,
   type Vec,
 } from "./types";
 
 /** Absolute bend away from a straight leg, in radians. */
-export const MAX_BEND = (85 * Math.PI) / 180;
+export const MAX_BEND = (110 * Math.PI) / 180;
 
 /** One step drops and rises the torso by this many pixels. */
 export const BOB_PX = 2;
@@ -34,16 +34,16 @@ const TAIL_RAD = (8 * Math.PI) / 180;
  * top of the swing.
  */
 const CYCLE: ReadonlyArray<{ pose: PoseName; forward: number; lift: number }> = [
-  // `forward` is a fraction of the reachable horizontal room, so a stance
-  // value near ±1 still plants. The paw travels most of that room.
-  { pose: "contact", forward: 0.9, lift: 0 },
-  { pose: "down", forward: 0.28, lift: 0 },
-  { pose: "down", forward: -0.62, lift: 0 },
-  { pose: "passing", forward: -0.25, lift: 0.62 },
-  { pose: "passing", forward: 0.12, lift: 1 },
-  { pose: "up", forward: 0.5, lift: 0.7 },
-  { pose: "up", forward: 0.82, lift: 0.32 },
-  { pose: "contact", forward: 0.92, lift: 0.06 },
+  // Stance is five frames. `forward` steps by the same amount each frame, so
+  // every planted paw moves backward at one speed instead of scrubbing.
+  { pose: "contact", forward: 0.84, lift: 0 },
+  { pose: "down", forward: 0.42, lift: 0 },
+  { pose: "down", forward: 0, lift: 0 },
+  { pose: "passing", forward: -0.42, lift: 0 },
+  { pose: "passing", forward: -0.84, lift: 0 },
+  { pose: "up", forward: -0.28, lift: 0.7 },
+  { pose: "up", forward: 0.22, lift: 1 },
+  { pose: "contact", forward: 0.62, lift: 0.28 },
 ];
 
 export interface LegCycleSample {
@@ -55,13 +55,14 @@ export interface LegCycleSample {
 }
 
 export function legSample(frame: number, leg: LegId): LegCycleSample {
-  const local = ((frame + PAIR_OFFSET[leg]) % WALK_FRAME_COUNT + WALK_FRAME_COUNT) % WALK_FRAME_COUNT;
+  const local = ((frame + FOOTFALL_OFFSET[leg]) % WALK_FRAME_COUNT + WALK_FRAME_COUNT) % WALK_FRAME_COUNT;
   return CYCLE[local];
 }
 
-/** Which diagonal is in its stance half (frames 0–3 vs 4–7). */
-export function stancePair(frame: number): StancePair {
-  return ((frame % WALK_FRAME_COUNT) + WALK_FRAME_COUNT) % WALK_FRAME_COUNT < 4 ? "fl+br" : "fr+bl";
+/** The foot that strikes on this frame. Contacts are two frames apart. */
+export function contactLeg(frame: number): LegId {
+  const step = ((frame % WALK_FRAME_COUNT) + WALK_FRAME_COUNT) % WALK_FRAME_COUNT;
+  return FOOTFALL_ORDER[Math.floor(step / 2) % FOOTFALL_ORDER.length];
 }
 
 export function leadingPose(frame: number): PoseName {
@@ -168,9 +169,14 @@ export interface LegPose {
 export interface WalkFrame {
   index: number;
   bob: number;
+  /** Extra vertical offset for the head, in pixels. */
+  headBob: number;
+  /** Nod added on top of the body tilt, radians. */
+  headNod: number;
   tilt: number;
   tailSway: number;
-  stance: StancePair;
+  /** Foot that strikes on this frame. */
+  contact: LegId;
   legs: Record<LegId, LegPose>;
 }
 
@@ -256,9 +262,11 @@ export function poseWalk(rig: QuadrupedRig, frameCount = WALK_FRAME_COUNT): Walk
     frames.push({
       index,
       bob,
+      headBob: Math.sin((index / WALK_FRAME_COUNT) * Math.PI * 4 + 0.8) * 1,
+      headNod: Math.sin((index / WALK_FRAME_COUNT) * Math.PI * 4) * ((2.2 * Math.PI) / 180),
       tilt,
       tailSway: tailSway(index),
-      stance: stancePair(index),
+      contact: contactLeg(index),
       legs,
     });
   }

@@ -20,6 +20,7 @@ import {
 } from "./types";
 
 export const LABEL_TAIL = 1;
+export const LABEL_HEAD = 6;
 
 interface BBox {
   x0: number;
@@ -53,7 +54,9 @@ export function readSilhouette(image: Image): Silhouette {
   const labels = new Uint8Array(w * h);
   const traced = traceLegs(mask, labels, w, h, box, facing);
   traceTail(mask, labels, w, h, box, facing);
+  traceHead(mask, labels, w, h, box, facing);
   dropSpecks(labels, w, h, LABEL_TAIL, 40);
+  dropSpecks(labels, w, h, LABEL_HEAD, 40);
   for (const id of LEG_IDS) dropSpecks(labels, w, h, 2 + LEG_IDS.indexOf(id), 24);
 
   const joints = blankJoints();
@@ -131,11 +134,27 @@ function traceLegs(mask: Uint8Array, labels: Uint8Array, w: number, h: number, b
       y: hip.y + (paw.y - hip.y) * 0.52,
     };
     paintThigh(mask, labels, w, h, hip, { x: column.cx, y: column.topY }, id, column.footWidth);
-    legs.push({ id, hip, knee, paw });
     tops.push(column.topY);
     if (fused) {
+      // Two bones through the one drawn column, so each half of the fur
+      // belongs to a different leg instead of both legs using the whole limb.
       const far: LegId = id === "bl" ? "br" : id === "fl" ? "fr" : id === "br" ? "bl" : "fl";
-      legs.push({ id: far, hip: { ...hip }, knee: { ...knee }, paw: { ...paw } });
+      const sign = facing === "right" ? 1 : -1;
+      const shift = Math.max(16, column.footWidth * 0.32);
+      const place = (which: "near" | "far") => {
+        const s = which === "near" ? sign : -sign;
+        return {
+          hip: { x: hip.x + s * shift * 0.45, y: hip.y },
+          knee: { x: knee.x + s * shift * 0.45, y: knee.y },
+          paw: { x: paw.x + s * shift * 0.35, y: paw.y },
+        };
+      };
+      const nearPose = place("near");
+      const farPose = place("far");
+      legs.push({ id, ...nearPose });
+      legs.push({ id: far, ...farPose });
+    } else {
+      legs.push({ id, hip, knee, paw });
     }
   });
 
@@ -296,7 +315,7 @@ function bendKnee(hip: Vec, knee: Vec, paw: Vec, bend: 1 | -1): Vec {
   const py = dx / len;
   // Enough offset that the two-bone chain is longer than the straight hip–paw
   // line, so a stance paw can travel forward and still reach the ground.
-  const mag = Math.min(18, Math.max(12, len * 0.12)) * (bend === 1 ? 1 : -1);
+  const mag = Math.min(12, Math.max(8, len * 0.08)) * (bend === 1 ? 1 : -1);
   return { x: knee.x + px * mag, y: knee.y + py * mag };
 }
 
@@ -339,12 +358,34 @@ function traceTail(mask: Uint8Array, labels: Uint8Array, w: number, h: number, b
   }
 }
 
+function traceHead(mask: Uint8Array, labels: Uint8Array, w: number, h: number, box: BBox, facing: Facing): void {
+  const contentH = box.y1 - box.y0;
+  const mergeY = box.y0 + contentH * 0.5;
+  const mid = (box.x0 + box.x1) / 2;
+  for (let y = box.y0; y <= mergeY; y++) {
+    const runs = rowRuns(mask, w, y, box.x0, box.x1 + 1).filter((run) => run.x1 - run.x0 >= 2);
+    if (!runs.length) continue;
+    const front = facing === "right" ? runs[runs.length - 1] : runs[0];
+    const onFront = facing === "right" ? front.x0 > mid - 12 : front.x1 < mid + 12;
+    if (!onFront) continue;
+    if (runs.length === 1 && y > box.y0 + contentH * 0.38) break;
+    for (let x = front.x0; x <= front.x1; x++) {
+      if (mask[y * w + x] && labels[y * w + x] === 0) labels[y * w + x] = LABEL_HEAD;
+    }
+  }
+  reclaimInside(mask, labels, w, h, LABEL_HEAD);
+}
+
 function reclaimTailInterior(mask: Uint8Array, labels: Uint8Array, w: number, h: number): void {
+  reclaimInside(mask, labels, w, h, LABEL_TAIL);
+}
+
+function reclaimInside(mask: Uint8Array, labels: Uint8Array, w: number, h: number, code: number): void {
   let y0 = h;
   let y1 = 0;
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
-      if (labels[y * w + x] !== LABEL_TAIL) continue;
+      if (labels[y * w + x] !== code) continue;
       if (y < y0) y0 = y;
       if (y > y1) y1 = y;
     }
@@ -360,9 +401,9 @@ function reclaimTailInterior(mask: Uint8Array, labels: Uint8Array, w: number, h:
         for (const dy of [-2, -1, 1, 2]) {
           const yy = y + dy;
           if (yy < 0 || yy >= h) continue;
-          if (labels[yy * w + x] === LABEL_TAIL) inside = true;
+          if (labels[yy * w + x] === code) inside = true;
         }
-        if (inside) next[i] = LABEL_TAIL;
+        if (inside) next[i] = code;
       }
     }
     labels.set(next);

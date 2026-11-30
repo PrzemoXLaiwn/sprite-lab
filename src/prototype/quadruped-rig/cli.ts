@@ -49,9 +49,10 @@ export async function runPrototype(args: CliArgs): Promise<void> {
   const gif = path.join(args.out, "walk.gif");
   encodeGif(path.join(args.out, "frames"), gif);
   const planted = walk.poses.map((pose) => {
-    const ids = pose.stance === "fl+br" ? (["fl", "br"] as const) : (["fr", "bl"] as const);
-    const offs = ids.map((id) => Math.abs(pose.legs[id].paw.y - walk.rig.groundY));
-    return `${pose.index}:${pose.stance}:${offs.map((n) => n.toFixed(1)).join(",")}`;
+    const planted = (["bl", "fl", "br", "fr"] as const)
+      .filter((id) => pose.legs[id].lift === 0)
+      .map((id) => `${id}:${Math.abs(pose.legs[id].paw.y - walk.rig.groundY).toFixed(1)}`);
+    return `${pose.index}:${pose.contact}:${planted.join(",")}`;
   });
   console.log(JSON.stringify({
     frames: walk.frames.length,

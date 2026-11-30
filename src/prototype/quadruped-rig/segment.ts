@@ -2,8 +2,8 @@
 // with a few pixels of the cut filled from nearby torso colour so the socket
 // isn't a hole when a leg swings away.
 
-import { cloneImage, distToSegment, empty, opaqueCount, removeStrayPixels, solidMask } from "./raster";
-import { LABEL_TAIL } from "./silhouette";
+import { cloneImage, distToSegment, empty, opaqueBounds, opaqueCount, removeStrayPixels, solidMask } from "./raster";
+import { LABEL_HEAD, LABEL_TAIL } from "./silhouette";
 import { LEGS, LEG_IDS, type Image, type LegId, type QuadrupedRig } from "./types";
 
 const BODY = 0;
@@ -15,6 +15,7 @@ export interface LegLayers {
 
 export interface Segmented {
   body: Image;
+  head: Image;
   tail: [Image, Image];
   legs: Record<LegId, LegLayers>;
   /** Torso pixels filled along the cut. */
@@ -28,6 +29,7 @@ export function segmentSprite(image: Image, rig: QuadrupedRig, traced?: Uint8Arr
   assignFringe(image, labels);
 
   const body = empty(w, h);
+  const head = empty(w, h);
   const tailInner = empty(w, h);
   const tailOuter = empty(w, h);
   const legs: Record<LegId, LegLayers> = {
@@ -46,6 +48,10 @@ export function segmentSprite(image: Image, rig: QuadrupedRig, traced?: Uint8Arr
         copyPixel(image, si, body);
         continue;
       }
+      if (label === LABEL_HEAD) {
+        copyPixel(image, si, head);
+        continue;
+      }
       if (label === LABEL_TAIL) {
         const p = { x: x + 0.5, y: y + 0.5 };
         const inner = distToSegment(p, rig.joints.tailBase, rig.joints.tailMid);
@@ -58,23 +64,37 @@ export function segmentSprite(image: Image, rig: QuadrupedRig, traced?: Uint8Arr
         copyPixel(image, si, body);
         continue;
       }
-      const bones = LEGS[id];
       const p = { x: x + 0.5, y: y + 0.5 };
-      const upperD = distToSegment(p, rig.joints[bones.hip], rig.joints[bones.knee]);
-      const lowerD = distToSegment(p, rig.joints[bones.knee], rig.joints[bones.paw]);
-      copyPixel(image, si, upperD <= lowerD ? legs[id].upper : legs[id].lower);
-      if (Math.abs(upperD - lowerD) < 22) {
-        copyPixel(image, si, upperD <= lowerD ? legs[id].lower : legs[id].upper);
+      const owners = legOwners(id);
+      let bestD = boneDistance(p, rig, owners[0]);
+      for (const other of owners.slice(1)) {
+        const d = boneDistance(p, rig, other);
+        if (d < bestD) {
+          bestD = d;
+          best = other;
+        }
+      }
+      for (const owner of owners) {
+        const d = boneDistance(p, rig, owner);
+        if (d > bestD + 14) continue;
+        paintLegPixel(image, si, legs[owner], rig, owner, p, owner !== id && ownerIsFar(owner));
       }
     }
   }
 
-  // A fused side-view column is one mesh. The far leg reuses it so both
-  // halves of the diagonal can swing from the same hip.
+  // The standing drawing only has two visible columns. The far leg is a
+  // darker, narrower core along the same bones — a separate bitmap, drawn
+  // behind the body, not a second copy of the fluffy near leg.
   for (const [far, near] of [["br", "bl"], ["fr", "fl"]] as const) {
-    if (opaqueCount(legs[far].upper) + opaqueCount(legs[far].lower) < 40) legs[far] = legs[near];
+    if (opaqueCount(legs[far].upper) + opaqueCount(legs[far].lower) >= 40) continue;
+    const bones = LEGS[near];
+    legs[far] = {
+      upper: shadeCore(legs[near].upper, rig.joints[bones.hip], rig.joints[bones.knee]),
+      lower: shadeCore(legs[near].lower, rig.joints[bones.knee], rig.joints[bones.paw]),
+    };
   }
   removeStrayPixels(body);
+  removeStrayPixels(head);
   removeStrayPixels(tailInner);
   removeStrayPixels(tailOuter);
   for (const id of LEG_IDS) {
@@ -83,7 +103,88 @@ export function segmentSprite(image: Image, rig: QuadrupedRig, traced?: Uint8Arr
   }
   const cutY = crotchY ?? averageKnee(rig);
   const filled = fillCut(body, labels, cutY, rig);
-  return { body, tail: [tailInner, tailOuter], legs, filled, labels };
+  return { body, head, tail: [tailInner, tailOuter], legs, filled, labels };
+}
+
+/** Dark inner limb. Keeps the sole so the paw still reaches the ground. */
+function shadeCore(src: Image, a: { x: number; y: number }, b: { x: number; y: number }): Image {
+  const out = empty(src.width, src.height);
+  const bounds = opaqueBounds(src, 16);
+  if (!bounds) return out;
+  let widthSum = 0;
+  let rows = 0;
+  for (let y = bounds.y0; y <= bounds.y1; y++) {
+    let x0 = -1;
+    let x1 = -1;
+    for (let x = bounds.x0; x <= bounds.x1; x++) {
+      if (src.data[(y * src.width + x) * 4 + 3] <= 16) continue;
+      if (x0 < 0) x0 = x;
+      x1 = x;
+    }
+    if (x0 >= 0) {
+      widthSum += x1 - x0 + 1;
+      rows++;
+    }
+  }
+  const radius = Math.max(14, Math.min(28, (rows ? widthSum / rows : 28) * 0.42));
+  const sole = bounds.y1 - 8;
+  for (let y = bounds.y0; y <= bounds.y1; y++) {
+    for (let x = bounds.x0; x <= bounds.x1; x++) {
+      const si = (y * src.width + x) * 4;
+      if (src.data[si + 3] <= 16) continue;
+      const d = distToSegment({ x: x + 0.5, y: y + 0.5 }, a, b);
+      const limit = y >= sole ? radius + 6 : radius;
+      if (d > limit) continue;
+      const shade = y >= sole ? 0.72 : 0.5;
+      out.data[si] = Math.round(src.data[si] * shade);
+      out.data[si + 1] = Math.round(src.data[si + 1] * shade);
+      out.data[si + 2] = Math.round(src.data[si + 2] * shade);
+      out.data[si + 3] = src.data[si + 3];
+    }
+  }
+  return out;
+}
+
+function legOwners(id: LegId): LegId[] {
+  if (id === "bl" || id === "br") return ["bl", "br"];
+  return ["fl", "fr"];
+}
+
+function ownerIsFar(id: LegId): boolean {
+  return id === "br" || id === "fr";
+}
+
+function boneDistance(p: { x: number; y: number }, rig: QuadrupedRig, id: LegId): number {
+  const bones = LEGS[id];
+  return Math.min(
+    distToSegment(p, rig.joints[bones.hip], rig.joints[bones.knee]),
+    distToSegment(p, rig.joints[bones.knee], rig.joints[bones.paw]),
+  );
+}
+
+function paintLegPixel(
+  image: Image,
+  si: number,
+  layers: LegLayers,
+  rig: QuadrupedRig,
+  id: LegId,
+  p: { x: number; y: number },
+  darken: boolean,
+): void {
+  const bones = LEGS[id];
+  const knee = rig.joints[bones.knee];
+  const upperD = distToSegment(p, rig.joints[bones.hip], knee);
+  const lowerD = distToSegment(p, knee, rig.joints[bones.paw]);
+  const nearKnee = Math.hypot(p.x - knee.x, p.y - knee.y) < 36;
+  const shade = darken ? 0.52 : 1;
+  const write = (dest: Image) => {
+    dest.data[si] = Math.round(image.data[si] * shade);
+    dest.data[si + 1] = Math.round(image.data[si + 1] * shade);
+    dest.data[si + 2] = Math.round(image.data[si + 2] * shade);
+    dest.data[si + 3] = image.data[si + 3];
+  };
+  if (nearKnee || upperD <= lowerD) write(layers.upper);
+  if (nearKnee || lowerD < upperD) write(layers.lower);
 }
 
 function averageKnee(rig: QuadrupedRig): number {
@@ -195,8 +296,9 @@ function fillCut(body: Image, labels: Uint8Array, crotchY: number, rig: Quadrupe
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const label = labels[y * w + x];
-      if (label >= 2 && y < crotchY + 4) target[y * w + x] = 1;
+      if (label >= 2 && label !== LABEL_HEAD && y < crotchY + 4) target[y * w + x] = 1;
       else if (label === LABEL_TAIL && Math.hypot(x - base.x, y - base.y) < 14) target[y * w + x] = 1;
+      else if (label === LABEL_HEAD && Math.hypot(x - rig.joints.neck.x, y - rig.joints.neck.y) < 18) target[y * w + x] = 1;
     }
   }
   const seen = new Uint8Array(w * h);
@@ -251,6 +353,7 @@ function copyPixel(src: Image, si: number, dst: Image): void {
 
 const LABEL_COLORS: Record<number, [number, number, number]> = {
   [LABEL_TAIL]: [40, 200, 80],
+  [LABEL_HEAD]: [220, 80, 160],
   2: [80, 140, 255],
   3: [40, 80, 180],
   4: [255, 170, 40],

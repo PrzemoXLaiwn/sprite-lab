@@ -1,13 +1,24 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { anatomicalBend, bendOf, legSample, MAX_BEND, poseWalk, solveTwoBone, stancePair } from "./gait";
+import { anatomicalBend, bendOf, contactLeg, legSample, MAX_BEND, poseWalk, solveTwoBone } from "./gait";
 import { animateQuadruped } from "./pipeline";
 import { applyOverride, proposeRig } from "./propose";
 import { blitRotated, empty, loadRgba, opaqueBounds, opaqueCount } from "./raster";
 import { segmentSprite } from "./segment";
 import { LABEL_TAIL, readSilhouette } from "./silhouette";
-import { JOINT_NAMES, LEGS, LEG_IDS, WALK_FRAME_COUNT, type JointName, type LegId, type QuadrupedRig, type Vec } from "./types";
+import { FOOTFALL_OFFSET, JOINT_NAMES, LEGS, LEG_IDS, WALK_FRAME_COUNT, type JointName, type LegId, type QuadrupedRig, type Vec } from "./types";
+
+function meanLuma(image: { width: number; height: number; data: Buffer }): number {
+  let sum = 0;
+  let n = 0;
+  for (let i = 0; i < image.data.length; i += 4) {
+    if (image.data[i + 3] < 24) continue;
+    sum += image.data[i] * 0.3 + image.data[i + 1] * 0.5 + image.data[i + 2] * 0.2;
+    n++;
+  }
+  return n ? sum / n : 0;
+}
 
 function joint(x: number, y: number): Vec {
   return { x, y };
@@ -45,38 +56,39 @@ function syntheticRig(facing: "left" | "right" = "right"): QuadrupedRig {
 }
 
 describe("quadruped walk cycle", () => {
-  it("has eight frames and an alternating diagonal stance", () => {
+  it("is an eight-frame lateral sequence: back-left, front-left, back-right, front-right", () => {
     expect(WALK_FRAME_COUNT).toBe(8);
     const poses = poseWalk(syntheticRig());
     expect(poses).toHaveLength(8);
-    for (let frame = 0; frame < 8; frame++) {
-      expect(poses[frame].stance).toBe(frame < 4 ? "fl+br" : "fr+bl");
-      expect(stancePair(frame)).toBe(poses[frame].stance);
+    expect(poses.map((pose) => pose.contact)).toEqual(["bl", "bl", "fl", "fl", "br", "br", "fr", "fr"]);
+    for (const frame of [0, 2, 4, 6]) {
+      expect(contactLeg(frame)).toBe(poses[frame].contact);
+      expect(poses[frame].legs[poses[frame].contact].lift).toBe(0);
+      expect(poses[frame].legs[poses[frame].contact].pose).toBe("contact");
     }
-    expect(poses[0].legs.fl.lift).toBe(0);
-    expect(poses[0].legs.br.lift).toBe(0);
-    expect(poses[0].legs.fr.lift).toBeGreaterThan(0.5);
-    expect(poses[0].legs.bl.lift).toBeGreaterThan(0.5);
-    expect(poses[4].legs.fr.lift).toBe(0);
-    expect(poses[4].legs.bl.lift).toBe(0);
-    expect(poses[4].legs.fl.lift).toBeGreaterThan(0.5);
-    expect(poses[2].legs.fl.pose).toBe("down");
-    expect(poses[2].legs.br.pose).toBe("down");
-    expect(poses[2].legs.fr.pose).toBe("up");
-    expect(poses[6].legs.fl.pose).toBe("up");
-    expect(poses[6].legs.fr.pose).toBe("down");
-    expect(legSample(0, "fl").pose).toBe("contact");
-    expect(legSample(0, "fr").pose).toBe("passing");
+    // Each strike is two frames after the previous foot, not a diagonal pair.
+    expect(legSample(0, "bl").pose).toBe("contact");
+    expect(legSample(2, "fl").pose).toBe("contact");
+    expect(legSample(4, "br").pose).toBe("contact");
+    expect(legSample(6, "fr").pose).toBe("contact");
+    expect(legSample(0, "fl").lift).toBeGreaterThan(0);
   });
 
-  it("plants stance paws on the ground line", () => {
+  it("plants stance paws on the ground and does not reverse them while they are down", () => {
     for (const facing of ["right", "left"] as const) {
       const rig = syntheticRig(facing);
       const poses = poseWalk(rig);
-      for (const frame of [0, 2, 4, 6]) {
-        const ids = poses[frame].stance === "fl+br" ? (["fl", "br"] as const) : (["fr", "bl"] as const);
-        for (const id of ids) {
-          expect(Math.abs(poses[frame].legs[id].paw.y - rig.groundY)).toBeLessThan(1.5);
+      const dir = facing === "right" ? -1 : 1;
+      for (const id of LEG_IDS) {
+        const phase = (frame: number) => (frame + FOOTFALL_OFFSET[id]) % 8;
+        const planted = poses.filter((pose) => pose.legs[id].lift === 0).sort((a, b) => phase(a.index) - phase(b.index));
+        expect(planted.length).toBeGreaterThanOrEqual(4);
+        for (const pose of planted) {
+          expect(Math.abs(pose.legs[id].paw.y - rig.groundY)).toBeLessThan(1.5);
+        }
+        for (let i = 1; i < planted.length; i++) {
+          const step = (planted[i].legs[id].paw.x - planted[i - 1].legs[id].paw.x) * dir;
+          expect(step).toBeGreaterThan(0);
         }
       }
     }
@@ -109,7 +121,7 @@ describe("quadruped walk cycle", () => {
   it("loops: frame 0 and the sample after the last frame are the same pose", () => {
     expect(legSample(0, "fl")).toEqual(legSample(8, "fl"));
     expect(legSample(0, "br")).toEqual(legSample(8, "br"));
-    expect(stancePair(0)).toBe(stancePair(8));
+    expect(contactLeg(0)).toBe(contactLeg(8));
   });
 });
 
@@ -168,9 +180,7 @@ describe("cat fixture", () => {
 
     const walk = animateQuadruped(image);
     expect(walk.frames).toHaveLength(8);
-    expect(walk.poses.map((pose) => pose.stance)).toEqual([
-      "fl+br", "fl+br", "fl+br", "fl+br", "fr+bl", "fr+bl", "fr+bl", "fr+bl",
-    ]);
+    expect(walk.poses.map((pose) => pose.contact)).toEqual(["bl", "bl", "fl", "fl", "br", "br", "fr", "fr"]);
     for (const frame of walk.frames) {
       expect(frame.width).toBe(image.width);
       expect(frame.height).toBe(image.height);
@@ -216,8 +226,12 @@ describe("cat fixture", () => {
     const parts = segmentSprite(image, silhouette.rig, silhouette.labels, silhouette.crotchY);
     expect(opaqueCount(parts.legs.bl.upper)).toBeGreaterThan(200);
     expect(opaqueCount(parts.legs.fl.upper)).toBeGreaterThan(200);
-    expect(opaqueCount(parts.legs.br.upper)).toBeGreaterThan(200);
-    expect(opaqueCount(parts.legs.fr.upper)).toBeGreaterThan(200);
+    expect(opaqueCount(parts.legs.br.upper)).toBeGreaterThan(80);
+    expect(opaqueCount(parts.legs.fr.upper)).toBeGreaterThan(80);
+    // Far legs are a darker, slimmer drawing, not the same pixels as the near legs.
+    expect(parts.legs.br.upper).not.toBe(parts.legs.bl.upper);
+    expect(meanLuma(parts.legs.br.upper)).toBeLessThan(meanLuma(parts.legs.bl.upper) * 0.85);
+    expect(opaqueCount(parts.head)).toBeGreaterThan(400);
     const body = opaqueBounds(parts.body);
     expect(body).not.toBeNull();
     // Paws sit on the ground line. Once they're a layer, the torso ends above them.
