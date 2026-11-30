@@ -89,7 +89,7 @@ def palette_for(src: np.ndarray, pixel: bool, colors: np.ndarray) -> np.ndarray:
     if len(opaque) > 8000:
         rng = np.random.default_rng(0)
         opaque = opaque[rng.choice(len(opaque), 8000, replace=False)]
-    return kmeans(opaque, 24)
+    return kmeans(opaque, 32)
 
 
 def nearest(rgb: np.ndarray, palette: np.ndarray) -> np.ndarray:
@@ -203,10 +203,11 @@ def key_frame(rgb: np.ndarray, palette: np.ndarray, pixel: bool) -> tuple[np.nda
     green = near_key(rgb)
     white = near_white(rgb)
     alpha = np.where(green, 0, 255).astype(np.uint8)
-    # Enclosed near-white / leftover near-key islands, including ones that match
-    # a white in the source palette. A muzzle touches the outside and stays.
+    # Enclosed light regions that belong to the sprite (a cream muzzle) stay.
+    # Only foreign near-white, not in the source palette, is a hole.
     outside = flood_outside(alpha)
-    hole_mask = white & (alpha > 0)
+    own = dist_to_palette(rgb, palette) <= 48 if len(palette) else np.zeros((h, w), bool)
+    hole_mask = white & (alpha > 0) & ~own
     area_cap = max(12, (h * w) // 8)
     holes = clear_components(hole_mask, outside, area_cap)
     alpha[holes] = 0
@@ -247,18 +248,21 @@ def key_frame(rgb: np.ndarray, palette: np.ndarray, pixel: bool) -> tuple[np.nda
 
 
 def qa_count(rgb: np.ndarray, alpha: np.ndarray, palette: np.ndarray) -> int:
-    """Opaque near-white or near-key pixels on a rim or inside a hole, and not a source color."""
-    white = near_white(rgb)
-    key = near_key(rgb)
-    suspect = (white | key) & (alpha > 0)
-    if len(palette):
-        own = dist_to_palette(rgb, palette) <= 18
-        # source whites on the silhouette are allowed; off-palette and key colors are not
-        suspect = suspect & (~own | key)
+    """Near-key spill, plus near-white islands that are not in the source palette.
+
+    A cream muzzle that matches the source is light and enclosed by the outline.
+    It is part of the sprite, so it does not count.
+    """
+    key = near_key(rgb) & (alpha > 0)
+    white = near_white(rgb) & (alpha > 0)
+    own = dist_to_palette(rgb, palette) <= 48 if len(palette) else np.zeros(rgb.shape[:2], bool)
+    foreign = (key | (white & ~own))
+    if not foreign.any():
+        return 0
     edge = touches_transparent(alpha)
     outside = flood_outside(alpha)
-    holes = clear_components(suspect, outside, max(12, rgb.shape[0] * rgb.shape[1]))
-    return int((suspect & (edge | holes)).sum())
+    holes = clear_components(foreign, outside, rgb.shape[0] * rgb.shape[1])
+    return int((foreign & (edge | holes)).sum())
 
 
 def fix_offenders(rgba: np.ndarray, palette: np.ndarray) -> np.ndarray:
@@ -270,7 +274,7 @@ def fix_offenders(rgba: np.ndarray, palette: np.ndarray) -> np.ndarray:
     inward = interior_color(rgb, alpha)
     kill = (alpha > 0) & (key | (white & edge & ~near_white(inward)))
     if len(palette):
-        own = dist_to_palette(rgb, palette) <= 18
+        own = dist_to_palette(rgb, palette) <= 48
         kill = kill & (~own | key)
     alpha[kill] = 0
     # recolor a remaining rim instead of eating a matched color
