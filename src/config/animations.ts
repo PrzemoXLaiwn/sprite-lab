@@ -171,7 +171,7 @@ export function buildOtherViewsPrompt(opts: { pixel: boolean; subject: string; v
   return [
     `Using the reference image, draw exactly ${n} standing views of this same ${style} character (${opts.subject.slice(0, 180)}).`,
     "Each view is the character standing still, facing that direction. This is not an animation and not a spin. Do not draw in-between angles.",
-    `Do not draw the ${opts.have} view. We already have it. Do not add any view that is not listed.`,
+    `Do not draw the ${opts.have} view. We already have it. Do not draw a left-facing profile. Do not add any view that is not listed.`,
     opts.have === "right" || opts.have === "left"
       ? "The front view faces the camera and shows the chest. It is narrower than the side profile. Do not draw another side profile in that slot."
       : "",

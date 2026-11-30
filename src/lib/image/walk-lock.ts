@@ -137,6 +137,30 @@ function crop(raw: { data: Buffer; width: number; height: number }, x: number, y
   return { data, width: w, height: h };
 }
 
+/** Horizontal flip. Used so the left view is the right profile, not a second drawing. */
+export function mirrorFrame(frame: Frame): Frame {
+  const data = Buffer.alloc(frame.data.length);
+  for (let y = 0; y < frame.height; y++) {
+    for (let x = 0; x < frame.width; x++) {
+      const src = (y * frame.width + x) * 4;
+      const dst = (y * frame.width + (frame.width - 1 - x)) * 4;
+      frame.data.copy(data, dst, src, src + 4);
+    }
+  }
+  return { data, width: frame.width, height: frame.height, cell: frame.cell, cut: frame.cut };
+}
+
+/**
+ * Direction order is front, right, back, left. Frame 4 is the mirror of frame 2.
+ * A generated left view is discarded.
+ */
+export function withMirroredLeft(frames: Frame[]): Frame[] {
+  if (frames.length < 4 || !frames[1]) return frames;
+  const out = frames.slice();
+  out[3] = mirrorFrame(frames[1]);
+  return out;
+}
+
 const median = (xs: number[]) => {
   const s = [...xs].sort((a, b) => a - b);
   return s[Math.floor(s.length / 2)] ?? 0;

@@ -35,6 +35,7 @@ import {
   buildWalkCyclePrompt,
   CARDINAL_VIEWS,
   referenceFacing,
+  type CardinalView,
   buildWalkSetPrompt,
   buildWalkRowPrompt,
   pouncePoses,
@@ -54,7 +55,7 @@ import {
   type ScaleMode,
 } from "@/lib/image/animation-qa";
 import { hasHorizontalSeam, quadrupedGaitAlternates, walkRowFrozen, walkRowScore } from "@/lib/image/walk-check";
-import { contentBox, cutoutFromWhite, dropDuplicateView, dropLightExtra, isSameProfile, matchCharacterHeight } from "@/lib/image/walk-lock";
+import { contentBox, cutoutFromWhite, dropDuplicateView, dropLightExtra, isSameProfile, matchCharacterHeight, mirrorFrame, withMirroredLeft } from "@/lib/image/walk-lock";
 import { canSpend } from "@/lib/billing/ledger";
 import {
   AnimationTimeBudgetError,
@@ -307,18 +308,22 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
   // sheet kept coming back as 5 figures (preview 15:00 UTC, request
   // 7wt6x-1796050818260-b8edc6b7abc7) and both retries repeated the count.
   const facing = referenceFacing(input.prompt, aspect);
-  const otherViews = CARDINAL_VIEWS.filter((v) => v !== facing);
+  // Left is never drawn. It is the right profile flipped, so a model that
+  // repeats the right side cannot land in frame 4. Preview 2c92d38 did that.
+  const generatedViews: CardinalView[] = facing === "left"
+    ? ["front", "back"]
+    : CARDINAL_VIEWS.filter((v) => v !== facing && v !== "left");
   const refCutout = r.kind === "views" && r.directions === 4 ? await cutoutFromWhite(input.reference) : null;
   const basePrompt = refCutout
-    ? buildOtherViewsPrompt({ pixel: input.pixel, subject: input.prompt, views: otherViews, have: facing })
+    ? buildOtherViewsPrompt({ pixel: input.pixel, subject: input.prompt, views: generatedViews, have: facing })
     : r.kind === "walk"
       ? buildWalkSetPrompt({ pixel: input.pixel, subject: input.prompt })
       : buildRotationPrompt({ directions: r.directions, cols: r.cols, rows: r.rows, pixel: input.pixel, subject: input.prompt });
-  const sheetCols = refCutout ? otherViews.length : r.cols;
+  const sheetCols = refCutout ? generatedViews.length : r.cols;
   const sheetRows = refCutout ? 1 : r.rows;
   // Walk sets: the model draws front, right and back; left is the mirrored right row
-  const expected = refCutout ? otherViews.length : r.kind === "walk" ? r.cols * r.rows : r.frames;
-  const frontSlot = otherViews.indexOf("front");
+  const expected = refCutout ? generatedViews.length : r.kind === "walk" ? r.cols * r.rows : r.frames;
+  const frontSlot = generatedViews.indexOf("front");
   const acceptable = (frames: Frame[]) => {
     if (r.kind !== "views") return framesLookRight(frames, expected);
     if (!viewsLookRight(frames, expected, aspect)) return false;
@@ -341,7 +346,7 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
     // The identical prompt never salvaged a rotate8 sheet in production (0 of 6).
     // The redraw asks for fewer, smaller, more separated figures.
     if (attempt > 0 && refCutout) {
-      prompt = buildOtherViewsPrompt({ pixel: input.pixel, subject: input.prompt, views: otherViews, have: facing, strict: true, found: foundCount });
+      prompt = buildOtherViewsPrompt({ pixel: input.pixel, subject: input.prompt, views: generatedViews, have: facing, strict: true, found: foundCount });
     } else if (attempt > 0 && r.kind === "views") {
       prompt = buildRotationPrompt({ directions: r.directions, cols: r.cols, rows: r.rows, pixel: input.pixel, subject: input.prompt, strict: true, found: foundCount });
     }
@@ -385,13 +390,17 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
     throw new Error("direction views came back broken (sliced or merged figures)");
   }
   if (refCutout) {
-    const kept = dropLightExtra(views, otherViews.length);
-    if (kept.length !== otherViews.length) throw new Error(`direction views: ${kept.length} figures, wanted ${otherViews.length}`);
-    const ordered: Frame[] = [];
-    let generated = 0;
-    for (const view of CARDINAL_VIEWS) ordered.push(view === facing ? refCutout : kept[generated++]);
+    const kept = dropLightExtra(views, generatedViews.length);
+    if (kept.length !== generatedViews.length) throw new Error(`direction views: ${kept.length} figures, wanted ${generatedViews.length}`);
+    const byView = new Map<CardinalView, Frame>();
+    if (facing === "left") byView.set("right", mirrorFrame(refCutout));
+    else byView.set(facing, refCutout);
+    generatedViews.forEach((view, i) => byView.set(view, kept[i]));
+    const right = byView.get("right");
+    if (!right) throw new Error("direction views: no right profile");
+    const ordered = CARDINAL_VIEWS.map((view) => (view === "left" ? right : byView.get(view)!));
     const refH = contentBox(refCutout)?.h;
-    views = await matchCharacterHeight(ordered, input.pixel, refH);
+    views = withMirroredLeft(await matchCharacterHeight(ordered, input.pixel, refH));
   } else if (r.kind === "views") {
     views = await normalizeViewHeights(views, input.pixel);
     if (framesMeasurable(views)) views = await normalizeFrameScale(views, input.pixel);

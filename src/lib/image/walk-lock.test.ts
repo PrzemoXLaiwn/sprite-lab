@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Frame } from "./animation";
-import { dropDuplicateView, dropLightExtra, isSameProfile, matchCharacterHeight } from "./walk-lock";
+import { dropDuplicateView, dropLightExtra, isSameProfile, matchCharacterHeight, mirrorFrame, withMirroredLeft } from "./walk-lock";
 import { hasHorizontalSeam, quadrupedGaitAlternates } from "./walk-check";
 import { downloadHref, safeDownloadName } from "../file-download";
 import { referenceFacing } from "@/config/animations";
@@ -75,6 +75,22 @@ describe("direction repair", () => {
     const [a, b] = await matchCharacterHeight([tall, short], false, 40);
     expect(a.height).toBe(40);
     expect(b.height).toBe(40);
+  });
+
+  it("frame 4 is the horizontal mirror of frame 2", () => {
+    const right = solid(8, 4, [[0, 0, 3, 4]], [9, 8, 7]);
+    const sheet = [
+      solid(8, 4, [[1, 0, 7, 4]]),
+      right,
+      solid(8, 4, [[2, 0, 6, 4]]),
+      solid(8, 4, [[0, 0, 8, 4]], [255, 0, 0]),
+    ];
+    const out = withMirroredLeft(sheet);
+    expect(Buffer.compare(out[3].data, mirrorFrame(out[1]).data)).toBe(0);
+    const leftEdge = 0;
+    const rightEdge = (8 - 1) * 4;
+    expect(out[3].data[rightEdge]).toBe(right.data[leftEdge]);
+    expect(out[3].data[leftEdge]).not.toBe(255);
   });
 
   it("treats a wide silhouette as a right-facing profile even without those words", () => {
