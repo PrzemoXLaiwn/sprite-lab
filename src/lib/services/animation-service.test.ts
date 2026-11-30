@@ -109,6 +109,16 @@ describe("makeAnimation time budget (smooth, 6 frames)", () => {
     expect(out.anim.frameCount).toBe(6);
   });
 
+  it("character turnaround asks for four standing views, not a spin", async () => {
+    const rotate4 = ROTATIONS.find((r) => r.id === "rotate4")!;
+    latencies.push(15_000);
+    extractCounts.push(4);
+    await makeRotation({ reference: Buffer.from("ref"), prompt: "tabby cat, side view", pixel: false, rotation: rotate4, characterTurnaround: true, deadline: workDeadline(T0) });
+    expect(gridPrompts[0]).toMatch(/NOT a spin/);
+    expect(gridPrompts[0]).toMatch(/three-quarter/);
+    expect(gridPrompts[0]).not.toMatch(/top-down/);
+  });
+
   it("direction sheet: a page with more figures than directions is redrawn, not trimmed to the first four", async () => {
     const rotate4 = ROTATIONS.find((r) => r.id === "rotate4")!;
     latencies.push(15_000, 15_000);

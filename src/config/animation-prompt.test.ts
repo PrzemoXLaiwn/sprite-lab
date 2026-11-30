@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildAnimationPrompt, buildInbetweenPrompt, buildWalkCyclePrompt, directionSheetForMotion, gamePresetsFor } from "./animations";
+import { buildAnimationPrompt, buildCharacterTurnaroundPrompt, buildInbetweenPrompt, buildWalkCyclePrompt, directionSheetForMotion, gamePresetsFor, pouncePoses, walkCyclePoses } from "./animations";
 
 describe("animation prompt scale lock", () => {
   it("tells the model to keep one height and not slide the body", () => {
@@ -27,7 +27,10 @@ describe("animation prompt scale lock", () => {
       frames: ["a", "b", "c", "d", "e", "f"],
       bodyType: "quadruped",
     });
-    expect(walk).toMatch(/four-beat paw sequence/);
+    expect(walk).toMatch(/contact, down, passing, up/);
+    expect(walkCyclePoses(4, "quadruped", "side").map((p) => p.split(".")[0])).toEqual(["Contact, left lead", "Down", "Passing", "Up"]);
+    expect(walkCyclePoses(6, "quadruped", "side")[4]).toMatch(/right lead/);
+    expect(pouncePoses(4).map((p) => p.split(".")[0])).toEqual(["Crouch", "Launch", "Leap", "Land"]);
     const pounce = buildAnimationPrompt({
       motion: "pounce on a toy",
       pixel: false,
@@ -56,8 +59,18 @@ describe("animation prompt scale lock", () => {
   it("redraws a walk with one animal and a quadruped gait", () => {
     const p = buildWalkCyclePrompt({ pixel: false, subject: "tabby cat", view: "side", frames: 6, cols: 3, rows: 2, body: "quadruped" });
     expect(p).toMatch(/Exactly one character per pose/);
-    expect(p).toMatch(/Quadruped gait/);
+    expect(p).toMatch(/Contact, left lead/);
+    expect(p).toMatch(/Do not rotate the character to face the camera/);
     expect(p).toMatch(/6 poses/);
+  });
+
+  it("describes a turnaround as four standing views, not a spin", () => {
+    const p = buildCharacterTurnaroundPrompt({ pixel: false, subject: "orange tabby cat" });
+    expect(p).toMatch(/NOT an animation and NOT a spin/);
+    expect(p).toMatch(/three-quarter view/);
+    expect(p).toMatch(/pure right side profile/);
+    expect(p).toMatch(/View 4: back/);
+    expect(p).toMatch(/do not draw in-between angles of a turn/);
   });
 
   it("asks in-betweens not to zoom", () => {

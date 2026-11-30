@@ -100,6 +100,7 @@ export async function POST(request: Request) {
   // collapses front and back into a thin torso.
   const suggestedLabel = typeof body?.label === "string" ? body.label.slice(0, 24) : "";
   const sheetId = rotationFor(action) ? null : directionSheetForMotion(suggestedLabel || action, customMotion);
+  const characterTurnaround = !rotationFor(action) && !!sheetId;
   const rotation = rotationFor(action) ?? (sheetId && supportsRotation(source.categoryId) ? rotationFor(sheetId) : null);
   if (rotation) {
     if (!supportsRotation(source.categoryId)) return NextResponse.json({ error: "Directions are available for characters and creatures." }, { status: 400 });
@@ -120,7 +121,7 @@ export async function POST(request: Request) {
     if (!started.ok) return NextResponse.json(started.body, { status: started.status });
     const op = started.op;
     try {
-      const { anim, prompt: rPrompt, cost } = await op.run(() => makeRotation({ reference: referenceR, prompt: source.prompt, pixel: pixelR, rotation, sourceHeight: frameHeightR, deadline }));
+      const { anim, prompt: rPrompt, cost } = await op.run(() => makeRotation({ reference: referenceR, prompt: source.prompt, pixel: pixelR, rotation, sourceHeight: frameHeightR, characterTurnaround, deadline }));
       const [sheet, gif] = await Promise.all([
         uploadGenerationBufferToR2(anim.sheetPng, user.id, "png"),
         uploadGenerationBufferToR2(anim.gif, user.id, "gif"),
@@ -128,7 +129,7 @@ export async function POST(request: Request) {
       if (!sheet.success || !sheet.url) throw new Error(`sheet upload failed: ${sheet.error}`);
       const saved = await saveGeneration({
         userId: user.id,
-        prompt: `[Animation: ${rotation.kind === "walk" ? "4-direction walk" : `${rotation.directions} directions`}, ${anim.frameCount}f] ${source.prompt}`.slice(0, 1000),
+        prompt: `[Animation: ${characterTurnaround ? "turnaround" : rotation.kind === "walk" ? "4-direction walk" : `${rotation.directions} directions`}, ${anim.frameCount}f] ${source.prompt}`.slice(0, 1000),
         fullPrompt: rPrompt,
         categoryId: source.categoryId,
         subcategoryId: "ANIMATION",

@@ -31,9 +31,12 @@ import {
   buildInbetweenPrompt,
   buildTileAnimationPrompt,
   buildRotationPrompt,
+  buildCharacterTurnaroundPrompt,
   buildWalkCyclePrompt,
   buildWalkSetPrompt,
   buildWalkRowPrompt,
+  pouncePoses,
+  walkCyclePoses,
   type RotationOption,
   gridFor,
   type MotionAnchor,
@@ -119,13 +122,21 @@ export async function makeAnimation(input: MakeAnimationInput): Promise<MakeAnim
     frameCount: option.frames,
   });
   const quadruped = plan.bodyType === "quadruped" || /\b(cat|kitten|dog|wolf|fox|lion|tiger|horse|quadruped)\b/i.test(`${plan.subject} ${input.prompt}`);
+  const gaitView = walkViewFor(input.prompt);
+  // Canonical phases, not the planner's free-form sentences. The image model
+  // was drawing a shuffle or a spin when the pose text was vague.
+  const scripted = isWalkMotion(input.motion)
+    ? walkCyclePoses(option.frames, quadruped ? "quadruped" : "biped", gaitView)
+    : /\bpounce\b/i.test(input.motion)
+      ? pouncePoses(option.frames)
+      : null;
   const built = (strict: boolean) => buildAnimationPrompt({
     motion: input.motion,
     pixel: input.pixel,
     subject: plan.subject || input.prompt,
     cols: option.cols,
     rows: option.rows,
-    frames: plan.frames,
+    frames: scripted ?? plan.frames,
     consistency: plan.consistency,
     bodyType: quadruped ? "quadruped" : plan.bodyType,
     strict,
@@ -274,13 +285,15 @@ export async function makeAnimation(input: MakeAnimationInput): Promise<MakeAnim
  * Directional views (4 or 8) of the sprite in one pass. No planner: the
  * directions are the plan. Views share one ground line and scale.
  */
-export async function makeRotation(input: { reference: Buffer; prompt: string; pixel: boolean; rotation: RotationOption; sourceHeight?: number; onGrid?: MakeAnimationInput["onGrid"]; deadline?: number }): Promise<{ anim: AnimationResult; prompt: string; cost: number }> {
+export async function makeRotation(input: { reference: Buffer; prompt: string; pixel: boolean; rotation: RotationOption; sourceHeight?: number; characterTurnaround?: boolean; onGrid?: MakeAnimationInput["onGrid"]; deadline?: number }): Promise<{ anim: AnimationResult; prompt: string; cost: number }> {
   const r = input.rotation;
   const deadline = input.deadline ?? workDeadline(Date.now());
   const aspect = r.kind === "views" ? await referenceContentAspect(input.reference) : 0;
-  const basePrompt = r.kind === "walk"
-    ? buildWalkSetPrompt({ pixel: input.pixel, subject: input.prompt })
-    : buildRotationPrompt({ directions: r.directions, cols: r.cols, rows: r.rows, pixel: input.pixel, subject: input.prompt });
+  const basePrompt = input.characterTurnaround
+    ? buildCharacterTurnaroundPrompt({ pixel: input.pixel, subject: input.prompt })
+    : r.kind === "walk"
+      ? buildWalkSetPrompt({ pixel: input.pixel, subject: input.prompt })
+      : buildRotationPrompt({ directions: r.directions, cols: r.cols, rows: r.rows, pixel: input.pixel, subject: input.prompt });
   // Walk sets: the model draws front, right and back; left is the mirrored right row
   const expected = r.kind === "walk" ? r.cols * r.rows : r.frames;
   const acceptable = (frames: Frame[]) => {
@@ -298,7 +311,9 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
     if (attempt > 0 && !canSpend(passPrice(r.size))) break;
     // The identical prompt never salvaged a rotate8 sheet in production (0 of 6).
     // The redraw asks for fewer, smaller, more separated figures.
-    if (attempt > 0 && r.kind === "views") {
+    if (attempt > 0 && input.characterTurnaround) {
+      prompt = buildCharacterTurnaroundPrompt({ pixel: input.pixel, subject: input.prompt, strict: true });
+    } else if (attempt > 0 && r.kind === "views") {
       prompt = buildRotationPrompt({ directions: r.directions, cols: r.cols, rows: r.rows, pixel: input.pixel, subject: input.prompt, strict: true });
     }
     let found: Frame[];
