@@ -30,6 +30,20 @@ describe("i2v walk post-process", () => {
     expect(cleaned.data[(2 * 20 + 2) * 4 + 3]).toBe(0);
   });
 
+  it("recolours pale anti-aliased key green that is not in the source palette", () => {
+    const frame = blank(16, 16);
+    paint(frame, 2, 2, 13, 13, [120, 122, 118]);
+    const pales: Array<[number, number, number]> = [[129, 198, 133], [149, 224, 148], [144, 217, 153], [118, 184, 116]];
+    pales.forEach((color, i) => paint(frame, 6, 4 + i, 8, 4 + i, color));
+    const cleaned = removeInteriorKey(frame);
+    expect(keyPixelCount(cleaned)).toBe(0);
+    for (let i = 0; i < pales.length; i++) {
+      const p = ((4 + i) * 16 + 7) * 4;
+      expect(cleaned.data[p + 3]).toBe(255);
+      expect(cleaned.data[p + 1]).toBeLessThan(cleaned.data[p] + 24);
+    }
+  });
+
   it("keeps a green that already belongs to the source sprite", () => {
     const source = blank(10, 10);
     paint(source, 1, 1, 8, 8, [40, 160, 50]);
