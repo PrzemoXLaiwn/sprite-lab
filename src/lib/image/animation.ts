@@ -60,6 +60,12 @@ export interface AssembleOptions {
   anchor?: FrameAnchor;
   /** Line bodies up frame to frame (default true). Off for rotation sheets. */
   alignBodies?: boolean;
+  /**
+   * Keep the character at the size it was drawn. Pad up to minFrameHeight
+   * instead of scaling the sprite to fill the frame, and never crop a limb
+   * that sticks out — the frame grows.
+   */
+  keepPixels?: boolean;
 }
 
 /**
@@ -272,18 +278,30 @@ export async function assembleAnimation(sprites: Frame[], opts: AssembleOptions)
     return out;
   });
 
-  // Every frame is a fresh drawing, so brightness and tint drift a little
-  // between frames ("boiling"). Pull each frame's colour statistics to the
-  // animation's median so the whole loop shares one look.
-  matchColours(aligned);
+  // Colour matching repaints a locked torso differently every frame. Skip it
+  // when the pixels must stay the reference.
+  if (!opts.keepPixels) matchColours(aligned);
 
   // 4. Scale. Legacy callers pin the canvas to frameSize (256). A source height
   // keeps that many pixels: painted art is scaled to it, pixel art only by
-  // whole pixels, and neither path goes below the source.
+  // whole pixels, and neither path goes below the source. keepPixels pads
+  // instead of scaling, and lets the frame grow so a step is not cropped.
   const frames: Buffer[] = [];
   let frameW: number;
   let frameH: number;
-  if (opts.minFrameHeight && opts.minFrameHeight > 0) {
+  if (opts.keepPixels) {
+    const minH = Math.max(canvasH, opts.minFrameHeight ?? 0);
+    const minW = Math.max(canvasW, opts.minFrameHeight ?? 0);
+    frameW = minW;
+    frameH = minH;
+    const dx = Math.round((frameW - canvasW) / 2);
+    const dy = Math.round((frameH - canvasH) / 2);
+    for (const f of aligned) {
+      const padded = blank(frameW, frameH);
+      blit(f, padded, dx, dy);
+      frames.push(await fromRaw(padded).png().toBuffer());
+    }
+  } else if (opts.minFrameHeight && opts.minFrameHeight > 0) {
     if (pixel) {
       const sized = outputPixelGrid(canvasW, canvasH, opts.minFrameHeight);
       frameW = sized.frameW;

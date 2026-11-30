@@ -137,6 +137,50 @@ export const DIRECTION_KEYS: Record<4 | 8, string[]> = {
   8: ["S", "SE", "E", "NE", "N", "NW", "W", "SW"],
 };
 
+export const CARDINAL_VIEWS = ["front", "right", "back", "left"] as const;
+export type CardinalView = (typeof CARDINAL_VIEWS)[number];
+
+/** Which way the uploaded sprite already faces, so that view is not redrawn. */
+export function referenceFacing(prompt: string): CardinalView {
+  if (/\bfacing left\b|\bleft side\b|\bside view facing left\b/i.test(prompt)) return "left";
+  if (/\b(back view|from behind|facing away)\b/i.test(prompt)) return "back";
+  if (/\b(side[- ]?view|profile|facing right)\b/i.test(prompt)) return "right";
+  return "front";
+}
+
+const CARDINAL_LINE: Record<CardinalView, string> = {
+  front: "front, facing the viewer, full width of the chest and both sides of the head",
+  right: "right side profile, facing the right edge of the image",
+  back: "back, facing away, full back of the head and body, not a thin edge",
+  left: "left side profile, facing the left edge of the image",
+};
+
+/**
+ * The views we do not already have. One row, standing still, facing those
+ * directions. Not a spin and not the view the reference already is.
+ */
+export function buildOtherViewsPrompt(opts: { pixel: boolean; subject: string; views: CardinalView[]; have: CardinalView; strict?: boolean; found?: number }): string {
+  const style = opts.pixel ? "pixel art" : "2D game art";
+  const n = opts.views.length;
+  return [
+    `Using the reference image, draw exactly ${n} standing views of this same ${style} character (${opts.subject.slice(0, 180)}).`,
+    "Each view is the character standing still, facing that direction. This is not an animation and not a spin. Do not draw in-between angles.",
+    `Do not draw the ${opts.have} view. We already have it. Do not add any view that is not listed.`,
+    `Layout: ONE row of exactly ${n} figures. Each figure is at most one sixth of the page width, with a white gap wider than a figure so they never touch.`,
+    ...opts.views.map((view, i) => `View ${i + 1}: ${CARDINAL_LINE[view]}.`),
+    `Exactly ${n} figures. Same colours, markings and proportions as the reference.`,
+    ...(opts.strict
+      ? [
+          opts.found && opts.found !== n
+            ? `The previous sheet was rejected: it had ${opts.found} figures. Draw exactly ${n}, smaller, with wider gaps.`
+            : "The previous sheet was rejected. Draw fewer, smaller figures with wider gaps.",
+          `One row only. Count the figures. There must be exactly ${n}.`,
+        ]
+      : []),
+    "Plain flat solid pure white background. No grid, labels, text, arrows, ground or shadows.",
+  ].filter(Boolean).join("\n");
+}
+
 /** 4-direction walk: one row per direction (front, right, back, left), 4 steps each. */
 export function buildWalkSetPrompt(opts: { pixel: boolean; subject: string }): string {
   const style = opts.pixel ? "pixel art" : "2D game art";

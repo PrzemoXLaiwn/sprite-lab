@@ -14,8 +14,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertCircle, ArrowLeft, Download, ImageIcon, Loader2, MoveHorizontal } from "lucide-react";
 import { triggerUpgradeModal } from "@/components/dashboard/UpgradeModal";
-import { fetchImage } from "@/lib/cors-image";
 import { logAssetSignal } from "@/lib/asset-signal";
+import { downloadHref } from "@/lib/file-download";
 
 // =============================================================================
 // HELPERS
@@ -114,15 +114,21 @@ export function toolErrorMessage(res: Response, data: { error?: unknown; noCredi
  * Saves a remote image under `filename`. Falls back to opening it in a new tab
  * when the browser can't fetch it (CORS / offline).
  */
-export async function downloadImage(url: string, filename: string, generationId?: string | null): Promise<void> {
+export function downloadImage(url: string, filename: string, generationId?: string | null): void {
   logAssetSignal(generationId, "download");
-  try {
-    const res = await fetchImage(url);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    saveBlobAs(await res.blob(), filename);
-  } catch {
-    window.open(url, "_blank", "noopener");
-  }
+  // Same-origin attachment response. A cross-origin fetch of an R2 GIF fails
+  // CORS, and opening a tab after that await is blocked as a popup.
+  const href = downloadHref(url, filename, typeof window === "undefined" ? undefined : window.location.origin);
+  saveBlobAsUrl(href, filename);
+}
+
+function saveBlobAsUrl(href: string, filename: string) {
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 /** Triggers a browser download of a Blob. */

@@ -31,8 +31,10 @@ import {
   buildInbetweenPrompt,
   buildTileAnimationPrompt,
   buildRotationPrompt,
-  buildCharacterTurnaroundPrompt,
+  buildOtherViewsPrompt,
   buildWalkCyclePrompt,
+  CARDINAL_VIEWS,
+  referenceFacing,
   buildWalkSetPrompt,
   buildWalkRowPrompt,
   pouncePoses,
@@ -52,6 +54,7 @@ import {
   type ScaleMode,
 } from "@/lib/image/animation-qa";
 import { walkRowFrozen, walkRowScore } from "@/lib/image/walk-check";
+import { cutoutFromWhite, dropDuplicateView, dropLightExtra, lockUpperBody, torsoDeviation, torsoWithinLimit } from "@/lib/image/walk-lock";
 import { canSpend } from "@/lib/billing/ledger";
 import {
   AnimationTimeBudgetError,
@@ -223,10 +226,28 @@ export async function makeAnimation(input: MakeAnimationInput): Promise<MakeAnim
     if (stiffWalk) throw new AnimationQualityError("walk cycle did not move");
   }
 
-  const posed = await poseFrames(keys, input.pixel, scale);
-  const sizeOpts = deliverySize(input.sourceHeight);
+  // The body is pasted from the reference. A torso that is too different
+  // would leave the legs attached to the wrong shape, so that sheet is refunded.
+  let lockedWalk: Frame[] | null = null;
+  if (walkView && framesMeasurable(keys)) {
+    const refBody = await cutoutFromWhite(input.reference);
+    if (refBody) {
+      const misshapen = () => keys.some((k) => !torsoWithinLimit(torsoDeviation(refBody, k)));
+      if (misshapen()) {
+        console.warn("[Animate] Walk torso does not match the reference");
+        throw new AnimationQualityError("walk body changed shape");
+      }
+      lockedWalk = await lockUpperBody(refBody, keys, input.pixel);
+    }
+  }
 
-  if (!input.smooth) {
+  const posed = lockedWalk ?? await poseFrames(keys, input.pixel, scale);
+  const sizeOpts = lockedWalk
+    ? { keepPixels: true as const, minFrameHeight: input.sourceHeight }
+    : deliverySize(input.sourceHeight);
+
+  // In-betweens would redraw the torso we just locked to the reference.
+  if (!input.smooth || lockedWalk) {
     const anim = await assembleAnimation(posed, { pixel: input.pixel, ...sizeOpts, fps: baseFps, anchor });
     return { anim, plan, prompt, cost, smoothed: false, stiffWalk };
   }
@@ -289,13 +310,22 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
   const r = input.rotation;
   const deadline = input.deadline ?? workDeadline(Date.now());
   const aspect = r.kind === "views" ? await referenceContentAspect(input.reference) : 0;
-  const basePrompt = input.characterTurnaround
-    ? buildCharacterTurnaroundPrompt({ pixel: input.pixel, subject: input.prompt })
+  // 4 directions: the uploaded sprite already faces one way, so that view is
+  // the original drawing. The model only draws the other three. A 4-across
+  // sheet kept coming back as 5 figures (preview 15:00 UTC, request
+  // 7wt6x-1796050818260-b8edc6b7abc7) and both retries repeated the count.
+  const facing = referenceFacing(input.prompt);
+  const otherViews = CARDINAL_VIEWS.filter((v) => v !== facing);
+  const refCutout = r.kind === "views" && r.directions === 4 ? await cutoutFromWhite(input.reference) : null;
+  const basePrompt = refCutout
+    ? buildOtherViewsPrompt({ pixel: input.pixel, subject: input.prompt, views: otherViews, have: facing })
     : r.kind === "walk"
       ? buildWalkSetPrompt({ pixel: input.pixel, subject: input.prompt })
       : buildRotationPrompt({ directions: r.directions, cols: r.cols, rows: r.rows, pixel: input.pixel, subject: input.prompt });
+  const sheetCols = refCutout ? otherViews.length : r.cols;
+  const sheetRows = refCutout ? 1 : r.rows;
   // Walk sets: the model draws front, right and back; left is the mirrored right row
-  const expected = r.kind === "walk" ? r.cols * r.rows : r.frames;
+  const expected = refCutout ? otherViews.length : r.kind === "walk" ? r.cols * r.rows : r.frames;
   const acceptable = (frames: Frame[]) => {
     if (r.kind !== "views") return framesLookRight(frames, expected);
     if (!viewsLookRight(frames, expected, aspect)) return false;
@@ -314,8 +344,8 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
     if (attempt > 0 && !canSpend(passPrice(r.size))) break;
     // The identical prompt never salvaged a rotate8 sheet in production (0 of 6).
     // The redraw asks for fewer, smaller, more separated figures.
-    if (attempt > 0 && input.characterTurnaround) {
-      prompt = buildCharacterTurnaroundPrompt({ pixel: input.pixel, subject: input.prompt, strict: true, found: foundCount });
+    if (attempt > 0 && refCutout) {
+      prompt = buildOtherViewsPrompt({ pixel: input.pixel, subject: input.prompt, views: otherViews, have: facing, strict: true, found: foundCount });
     } else if (attempt > 0 && r.kind === "views") {
       prompt = buildRotationPrompt({ directions: r.directions, cols: r.cols, rows: r.rows, pixel: input.pixel, subject: input.prompt, strict: true, found: foundCount });
     }
@@ -325,8 +355,13 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
       cost += grid.cost;
       input.onGrid?.("keys", grid.image);
       found = r.kind === "views"
-        ? await readDirectionFrames(grid.image, r.cols, r.rows, expected)
-        : settleDirectionFrames(await extractFrames(grid.image, r.cols, r.rows), expected);
+        ? await readDirectionFrames(grid.image, sheetCols, sheetRows, expected)
+        : settleDirectionFrames(await extractFrames(grid.image, sheetCols, sheetRows), expected);
+      if (refCutout && found.length !== expected) {
+        let repaired = dropLightExtra(found, expected);
+        if (repaired.length !== expected) repaired = dropDuplicateView(repaired.length > expected ? repaired : found, refCutout, expected);
+        if (repaired.length === expected) found = repaired;
+      }
     } catch (err) {
       lastErr = err;
       // A dropped connection on the first pass used to fail the job with no
@@ -353,7 +388,14 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
     // Never ship a direction sheet with a sliced or missing figure — fail and refund instead
     throw new Error("direction views came back broken (sliced or merged figures)");
   }
-  if (r.kind === "views") {
+  if (refCutout) {
+    const kept = dropLightExtra(views, otherViews.length);
+    if (kept.length !== otherViews.length) throw new Error(`direction views: ${kept.length} figures, wanted ${otherViews.length}`);
+    const ordered: Frame[] = [];
+    let generated = 0;
+    for (const view of CARDINAL_VIEWS) ordered.push(view === facing ? refCutout : kept[generated++]);
+    views = ordered;
+  } else if (r.kind === "views") {
     views = await normalizeViewHeights(views, input.pixel);
     if (framesMeasurable(views)) views = await normalizeFrameScale(views, input.pixel);
   }
@@ -368,7 +410,13 @@ export async function makeRotation(input: { reference: Buffer; prompt: string; p
   }
   // Every view stands on the same ground line, centred (no body alignment —
   // a side view and a front view don't overlap)
-  const anim = await assembleAnimation(views, { pixel: input.pixel, ...deliverySize(input.sourceHeight), fps: r.kind === "walk" ? 6 : 2, anchor: "ground", alignBodies: false });
+  const anim = await assembleAnimation(views, {
+    pixel: input.pixel,
+    ...(refCutout ? { keepPixels: true, minFrameHeight: input.sourceHeight } : deliverySize(input.sourceHeight)),
+    fps: r.kind === "walk" ? 6 : 2,
+    anchor: "ground",
+    alignBodies: false,
+  });
   // Walk sets: the classic RPG layout — one row per direction
   if (r.kind === "walk") anim.sheetPng = await gridSheet(anim.frames, r.cols, anim.frameWidth, anim.frameHeight);
   return { anim, prompt, cost };

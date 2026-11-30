@@ -123,9 +123,9 @@ describe("makeAnimation time budget (smooth, 6 frames)", () => {
     latencies.push(15_000);
     extractCounts.push(4);
     await makeRotation({ reference: Buffer.from("ref"), prompt: "tabby cat, side view", pixel: false, rotation: rotate4, characterTurnaround: true, deadline: workDeadline(T0) });
-    expect(gridPrompts[0]).toMatch(/NOT a spin/);
-    expect(gridPrompts[0]).toMatch(/three-quarter/);
-    expect(gridPrompts[0]).not.toMatch(/top-down/);
+    expect(gridPrompts[0]).toMatch(/facing the viewer/);
+    expect(gridPrompts[0]).toMatch(/facing away/);
+    expect(gridPrompts[0]).not.toMatch(/three-quarter/);
   });
 
   it("direction sheet: a page with more figures than directions is redrawn, not trimmed to the first four", async () => {
