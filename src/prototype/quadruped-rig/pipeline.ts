@@ -1,14 +1,12 @@
 // =============================================================================
 // Quadruped walk prototype
 // =============================================================================
-// propose joints → cut legs and tail → pose an 8-frame diagonal walk →
-// nearest-neighbour composite. Not wired into /api/animate.
+// Drawn leg parts → lateral-sequence walk. Not wired into /api/animate.
 
+import { buildCutout } from "./drawn-parts";
 import { poseWalk, type WalkFrame } from "./gait";
-import { applyOverride, overrideTouchesLegs } from "./propose";
+import { applyOverride } from "./propose";
 import { renderWalk } from "./render";
-import { segmentSprite } from "./segment";
-import { readSilhouette } from "./silhouette";
 import { WALK_FRAME_COUNT, type Image, type QuadrupedRig, type RigOverride } from "./types";
 
 export interface QuadrupedWalk {
@@ -25,13 +23,10 @@ export interface QuadrupedWalk {
 }
 
 export function animateQuadruped(image: Image, override?: RigOverride): QuadrupedWalk {
-  const silhouette = readSilhouette(image);
-  const detected = silhouette.rig;
+  const cutout = buildCutout(image);
+  const detected = cutout.rig;
   const rig = applyOverride(detected, override);
-  // A dragged leg changes which pixels belong to it. Anything else keeps the
-  // column trace, which follows the fur better than a bone radius.
-  const traced = overrideTouchesLegs(override) ? undefined : silhouette.labels;
-  const parts = segmentSprite(image, rig, traced, silhouette.crotchY);
+  const parts = cutout.parts;
   const poses = poseWalk(rig, WALK_FRAME_COUNT);
   const rendered = renderWalk(parts, rig, poses);
   return {

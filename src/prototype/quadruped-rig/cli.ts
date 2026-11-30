@@ -8,8 +8,7 @@ import { execFileSync } from "node:child_process";
 import ffmpegPath from "ffmpeg-static";
 import { animateQuadruped } from "./pipeline";
 import { rigToNormalized } from "./propose";
-import { colorLabels } from "./segment";
-import { readSilhouette } from "./silhouette";
+import { buildCutout, restComposite } from "./drawn-parts";
 import { loadRgba, savePng, spriteSheet } from "./raster";
 import type { RigOverride } from "./types";
 
@@ -45,7 +44,7 @@ export async function runPrototype(args: CliArgs): Promise<void> {
   }
   writeFileSync(path.join(args.out, "rig.json"), JSON.stringify(rigToNormalized(walk.rig), null, 2));
   writeFileSync(path.join(args.out, "detected.json"), JSON.stringify(rigToNormalized(walk.detected), null, 2));
-  await savePng(colorLabels(image, readSilhouette(image).labels), path.join(args.out, "segments.png"));
+  await savePng(restComposite(buildCutout(image)), path.join(args.out, "segments.png"));
   const gif = path.join(args.out, "walk.gif");
   encodeGif(path.join(args.out, "frames"), gif);
   const planted = walk.poses.map((pose) => {

@@ -35,7 +35,7 @@ export function renderFrame(parts: Segmented, rig: QuadrupedRig, pose: WalkFrame
   for (const id of near) add(drawLeg(parts, rig, pose, id, dst));
   const neck = transformBodyPoint(rig.joints.neck, pivot, pose.bob + pose.headBob, pose.tilt);
   add(blitRotated(parts.head, dst, rig.joints.neck, neck, pose.tilt + pose.headNod));
-  closeCracks(dst, 8);
+  closeCracks(dst, 1);
   removeStrayPixels(dst);
   removeIslands(dst, 12);
   return { image: dst, stats: { clipped } };

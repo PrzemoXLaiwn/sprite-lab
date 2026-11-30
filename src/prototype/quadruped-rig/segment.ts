@@ -69,10 +69,7 @@ export function segmentSprite(image: Image, rig: QuadrupedRig, traced?: Uint8Arr
       let bestD = boneDistance(p, rig, owners[0]);
       for (const other of owners.slice(1)) {
         const d = boneDistance(p, rig, other);
-        if (d < bestD) {
-          bestD = d;
-          best = other;
-        }
+        if (d < bestD) bestD = d;
       }
       for (const owner of owners) {
         const d = boneDistance(p, rig, owner);
