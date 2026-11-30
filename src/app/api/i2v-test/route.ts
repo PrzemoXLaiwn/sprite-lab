@@ -268,8 +268,10 @@ export async function GET(request: Request) {
       if (!image) return NextResponse.json({ error: "image must be a runware https url" }, { status: 400 });
       const fetched = await fetch(image, { signal: AbortSignal.timeout(30_000) });
       if (!fetched.ok) return NextResponse.json({ error: `profile download ${fetched.status}` }, { status: 502 });
-      let png = Buffer.from(await fetched.arrayBuffer());
-      if (url.searchParams.get("flip") === "1") png = await sharp(png).flop().png().toBuffer();
+      const downloaded = Buffer.from(await fetched.arrayBuffer());
+      const png = (url.searchParams.get("flip") === "1"
+        ? await sharp(downloaded).flop().png().toBuffer()
+        : downloaded) as Buffer;
       const wide = model === "vidu:3@2";
       const still = await greenStill(png, wide ? 720 : 640, wide ? 1280 : 640);
       const uploaded = await uploadStill(apiKey, still);
