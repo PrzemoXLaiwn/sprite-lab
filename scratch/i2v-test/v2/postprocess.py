@@ -668,6 +668,65 @@ def leg_direction(alphas: list[np.ndarray]) -> dict:
     }
 
 
+def identity_of(frame: np.ndarray, reference: np.ndarray) -> dict:
+    """How far a frame drifted from the profile that went into the video.
+
+    A new character, a second figure, or a big change of shape fails. A leg
+    changing pose does not: the test uses colour distance and the outline box,
+    not the pixels of the feet.
+    """
+    def box(alpha: np.ndarray) -> tuple[int, int, int, int] | None:
+        return content_box(alpha)
+
+    fa = frame[:, :, 3]
+    # Reference may be an opaque white plate. Treat near-white as empty.
+    rgb_r = reference[:, :, :3]
+    if reference.shape[2] == 4:
+        ra = reference[:, :, 3] > 16
+    else:
+        ra = np.zeros(reference.shape[:2], bool)
+    white = (rgb_r.min(2) >= 215) & ((rgb_r.max(2) - rgb_r.min(2)) <= 36)
+    ra = ra & ~white if reference.shape[2] == 4 else ~white
+    fb = box(fa)
+    # Build a fake alpha for the reference box.
+    ref_alpha = np.where(ra, np.uint8(255), np.uint8(0))
+    rb = box(ref_alpha)
+    if fb is None or rb is None:
+        return {"ok": False, "reason": "empty"}
+    fw, fh = fb[2] - fb[0] + 1, fb[3] - fb[1] + 1
+    rw, rh = rb[2] - rb[0] + 1, rb[3] - rb[1] + 1
+    aspect = (fw / fh) / (rw / rh)
+    src_cols = np.unique(rgb_r[ra].reshape(-1, 3), axis=0)
+    if len(src_cols) > 48:
+        src_cols = kmeans(src_cols, 24)
+    fr = frame[:, :, :3]
+    opaque = fa > 0
+    sample = fr[opaque]
+    if len(sample) > 4000:
+        sample = sample[np.random.default_rng(1).choice(len(sample), 4000, replace=False)]
+    flat = sample.astype(np.int16)
+    pal = src_cols.astype(np.int16)
+    # Chunk the distance so a large frame stays small in memory.
+    dist = np.empty(len(flat), np.int16)
+    step = 1024
+    for i in range(0, len(flat), step):
+        chunk = flat[i:i + step]
+        dist[i:i + step] = np.abs(chunk[:, None, :] - pal[None, :, :]).sum(2).min(1)
+    median = float(np.median(dist))
+    # A second figure is a blob well away from the main mass.
+    labeled, n = ndimage.label(opaque)
+    sizes = ndimage.sum(opaque, labeled, range(1, n + 1)) if n else []
+    sizes = sorted((int(s) for s in sizes), reverse=True)
+    extra = sizes[1] / sizes[0] if len(sizes) > 1 and sizes[0] else 0.0
+    ok = 0.55 <= aspect <= 1.8 and median <= 90 and extra <= 0.18
+    return {
+        "ok": bool(ok),
+        "aspectRatio": round(aspect, 3),
+        "medianColourDistance": round(median, 1),
+        "extraBlob": round(extra, 3),
+    }
+
+
 def extract(video: Path, dest: Path) -> list[Path]:
     if dest.exists():
         shutil.rmtree(dest)
@@ -720,7 +779,7 @@ def lock_shifts(frames: list[np.ndarray]) -> list[tuple[int, int]]:
     return shifts
 
 
-def process(name: str, video: Path, source: Path, out: Path, no_reverse: bool = False) -> dict:
+def process(name: str, video: Path, source: Path, out: Path, no_reverse: bool = False, identity_ref: Path | None = None) -> dict:
     print(f"[{name}] load", flush=True)
     src = load_rgba(source)
     pixel, scale, colors = pixel_scale(src)
@@ -756,6 +815,17 @@ def process(name: str, video: Path, source: Path, out: Path, no_reverse: bool = 
         alpha = np.where(near_key(rgb), np.uint8(0), np.uint8(255))
         rgba = clean_rim(np.dstack([rgb, alpha]))
         keyed.append(rgba)
+    identity = None
+    if identity_ref is not None:
+        ref = load_rgba(identity_ref)
+        scores = [identity_of(frame, ref) for frame in keyed]
+        keep = [i for i, s in enumerate(scores) if s["ok"]]
+        identity = {"scores": scores, "kept": keep, "rejected": [i for i, s in enumerate(scores) if not s["ok"]]}
+        if len(keep) >= 4:
+            keyed = [keyed[i] for i in keep]
+            picked = [picked[i] for i in keep]
+        else:
+            identity["keptAll"] = True
     shifts = lock_shifts(keyed)
     boxes = [content_box(f[:, :, 3]) for f in keyed]
     if any(b is None for b in boxes):
@@ -850,6 +920,7 @@ def process(name: str, video: Path, source: Path, out: Path, no_reverse: bool = 
         "qaBefore": qa_before,
         "qaAfter": qa_after,
         "qaPass": all(g == 0 and light <= 4 for g, light in qa_after),
+        "identity": identity,
     }
     (out / "qa.json").write_text(json.dumps(report, indent=2))
     print(json.dumps(report), flush=True)
@@ -888,11 +959,12 @@ def main() -> None:
     p.add_argument("--out")
     p.add_argument("--grid", type=Path)
     p.add_argument("--no-reverse", action="store_true")
+    p.add_argument("--identity")
     args = p.parse_args()
     if args.grid:
         grid(args.grid)
         return
-    process(args.name, Path(args.video), Path(args.source), Path(args.out), no_reverse=args.no_reverse)
+    process(args.name, Path(args.video), Path(args.source), Path(args.out), no_reverse=args.no_reverse, identity_ref=Path(args.identity) if args.identity else None)
 
 
 if __name__ == "__main__":

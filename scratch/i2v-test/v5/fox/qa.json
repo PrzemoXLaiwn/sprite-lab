@@ -1,0 +1,206 @@
+{
+  "name": "fox",
+  "pixelArt": false,
+  "pixelScale": 1,
+  "frameSize": [
+    378,
+    395
+  ],
+  "loop": {
+    "frames": 107,
+    "cut": 91,
+    "cutDistance": 7.4,
+    "picked": [
+      0,
+      12,
+      27,
+      39,
+      51,
+      63,
+      78,
+      90
+    ],
+    "reversed": false
+  },
+  "legs": {
+    "facing": "right",
+    "facingSign": 1,
+    "facingSignals": {
+      "silhouette": 1,
+      "snout": 1,
+      "lowTailRight": 0,
+      "lowTailLeft": 0
+    },
+    "stanceDelta": -179.18,
+    "samples": 9,
+    "matchesFacing": true,
+    "reversed": false
+  },
+  "shifts": [
+    [
+      -7,
+      -6
+    ],
+    [
+      0,
+      4
+    ],
+    [
+      -3,
+      4
+    ],
+    [
+      0,
+      2
+    ],
+    [
+      1,
+      0
+    ],
+    [
+      -5,
+      -6
+    ],
+    [
+      1,
+      0
+    ],
+    [
+      2,
+      -2
+    ]
+  ],
+  "qaRule": "rim pixels: 0 greenish, <=4 lighter than the inward pixel",
+  "qaBefore": [
+    [
+      285,
+      15
+    ],
+    [
+      406,
+      13
+    ],
+    [
+      500,
+      26
+    ],
+    [
+      547,
+      5
+    ],
+    [
+      450,
+      18
+    ],
+    [
+      447,
+      10
+    ],
+    [
+      503,
+      18
+    ],
+    [
+      496,
+      12
+    ]
+  ],
+  "qaAfter": [
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      0
+    ]
+  ],
+  "qaPass": true,
+  "identity": {
+    "scores": [
+      {
+        "ok": true,
+        "aspectRatio": 1.001,
+        "medianColourDistance": 19.0,
+        "extraBlob": 0.0
+      },
+      {
+        "ok": true,
+        "aspectRatio": 0.907,
+        "medianColourDistance": 19.0,
+        "extraBlob": 0.0
+      },
+      {
+        "ok": true,
+        "aspectRatio": 0.986,
+        "medianColourDistance": 19.0,
+        "extraBlob": 0.0
+      },
+      {
+        "ok": true,
+        "aspectRatio": 0.924,
+        "medianColourDistance": 18.0,
+        "extraBlob": 0.0
+      },
+      {
+        "ok": true,
+        "aspectRatio": 0.878,
+        "medianColourDistance": 18.0,
+        "extraBlob": 0.0
+      },
+      {
+        "ok": true,
+        "aspectRatio": 0.965,
+        "medianColourDistance": 19.0,
+        "extraBlob": 0.0
+      },
+      {
+        "ok": true,
+        "aspectRatio": 0.861,
+        "medianColourDistance": 18.0,
+        "extraBlob": 0.0
+      },
+      {
+        "ok": true,
+        "aspectRatio": 0.837,
+        "medianColourDistance": 19.0,
+        "extraBlob": 0.0
+      }
+    ],
+    "kept": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "rejected": []
+  }
+}

@@ -1,0 +1,206 @@
+{
+  "name": "knight",
+  "pixelArt": false,
+  "pixelScale": 1,
+  "frameSize": [
+    305,
+    394
+  ],
+  "loop": {
+    "frames": 107,
+    "cut": 38,
+    "cutDistance": 2.92,
+    "picked": [
+      0,
+      5,
+      11,
+      16,
+      21,
+      26,
+      32,
+      37
+    ],
+    "reversed": false
+  },
+  "legs": {
+    "facing": "left",
+    "facingSign": -1,
+    "facingSignals": {
+      "silhouette": -1,
+      "snout": 1,
+      "lowTailRight": 9,
+      "lowTailLeft": 0
+    },
+    "stanceDelta": 86.08,
+    "samples": 19,
+    "matchesFacing": true,
+    "reversed": false
+  },
+  "shifts": [
+    [
+      0,
+      -2
+    ],
+    [
+      0,
+      -2
+    ],
+    [
+      0,
+      2
+    ],
+    [
+      -3,
+      4
+    ],
+    [
+      -7,
+      -8
+    ],
+    [
+      -4,
+      6
+    ],
+    [
+      0,
+      2
+    ],
+    [
+      1,
+      -2
+    ]
+  ],
+  "qaRule": "rim pixels: 0 greenish, <=4 lighter than the inward pixel",
+  "qaBefore": [
+    [
+      97,
+      52
+    ],
+    [
+      110,
+      49
+    ],
+    [
+      249,
+      14
+    ],
+    [
+      194,
+      3
+    ],
+    [
+      276,
+      10
+    ],
+    [
+      244,
+      7
+    ],
+    [
+      361,
+      17
+    ],
+    [
+      329,
+      15
+    ]
+  ],
+  "qaAfter": [
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      0
+    ]
+  ],
+  "qaPass": true,
+  "identity": {
+    "scores": [
+      {
+        "ok": true,
+        "aspectRatio": 0.999,
+        "medianColourDistance": 12.0,
+        "extraBlob": 0.0
+      },
+      {
+        "ok": true,
+        "aspectRatio": 0.999,
+        "medianColourDistance": 12.0,
+        "extraBlob": 0.0
+      },
+      {
+        "ok": true,
+        "aspectRatio": 0.982,
+        "medianColourDistance": 12.0,
+        "extraBlob": 0.0
+      },
+      {
+        "ok": true,
+        "aspectRatio": 0.934,
+        "medianColourDistance": 12.0,
+        "extraBlob": 0.0
+      },
+      {
+        "ok": true,
+        "aspectRatio": 0.921,
+        "medianColourDistance": 12.0,
+        "extraBlob": 0.0
+      },
+      {
+        "ok": true,
+        "aspectRatio": 0.926,
+        "medianColourDistance": 12.0,
+        "extraBlob": 0.0
+      },
+      {
+        "ok": true,
+        "aspectRatio": 0.972,
+        "medianColourDistance": 12.0,
+        "extraBlob": 0.0
+      },
+      {
+        "ok": true,
+        "aspectRatio": 0.999,
+        "medianColourDistance": 12.0,
+        "extraBlob": 0.0
+      }
+    ],
+    "kept": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "rejected": []
+  }
+}

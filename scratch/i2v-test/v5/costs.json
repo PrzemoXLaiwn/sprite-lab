@@ -1,0 +1,68 @@
+{
+  "round": 5,
+  "capUsd": 0.35,
+  "totalUsd": 0.30769,
+  "runningTotalBeforeUsd": 0.5696,
+  "runningTotalAfterUsd": 0.87729,
+  "modelsConsidered": [
+    {
+      "model": "minimax:h3@lite",
+      "why": "Hailuo line, 480p list about $0.025/s, sale $0.0125/s. 4s clip measured $0.05."
+    },
+    {
+      "model": "vidu:3@2",
+      "why": "4s first+last is $0.0825. Not run: after the two clips only $0.042 remained."
+    },
+    {
+      "model": "klingai:kling-video@4.0-flash",
+      "why": "720p about $0.094/s. A 4s clip is about $0.38, over the round cap."
+    },
+    {
+      "model": "bytedance:seedance@2.5-flash",
+      "why": "480p $0.06781/s. A 4s clip is about $0.27, too much for two sprites."
+    },
+    {
+      "model": "minimax:h3@highspeed",
+      "why": "480p about $0.04/s. A 4s clip is about $0.16, over the $0.12 preference and tight against the cap."
+    }
+  ],
+  "calls": [
+    {
+      "name": "knight-profile",
+      "model": "google:4@3",
+      "taskUUID": "aa3f04ab-3bf1-47da-b0d6-30a72baf0ec5",
+      "costUsd": 0.06923,
+      "note": "Came back facing left. Mirrored. Design kept."
+    },
+    {
+      "name": "fox-profile-1",
+      "model": "google:4@3",
+      "taskUUID": "a0339d4d-cbc0-422e-bcae-101f8c402817",
+      "costUsd": 0.06923,
+      "note": "Rejected. Still a front view with both eyes."
+    },
+    {
+      "name": "fox-profile-2",
+      "model": "google:4@3",
+      "taskUUID": "a7aa96ba-5db4-4524-9e40-43b8b78ca2aa",
+      "costUsd": 0.06923,
+      "note": "Accepted right-facing side profile. Legs visible."
+    },
+    {
+      "name": "knight-walk",
+      "model": "minimax:h3@lite",
+      "taskUUID": "ad3c2316-fe2f-4294-9220-44462b3b4c31",
+      "costUsd": 0.05,
+      "resolution": "480p",
+      "duration": 4
+    },
+    {
+      "name": "fox-walk",
+      "model": "minimax:h3@lite",
+      "taskUUID": "07e4d9fe-5af2-43e1-b8d9-728181b9ac56",
+      "costUsd": 0.05,
+      "resolution": "480p",
+      "duration": 4
+    }
+  ]
+}
