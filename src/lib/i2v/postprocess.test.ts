@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addedParts, chooseCycle, greenRimCount, isSideView, keyAndClean, type Rgba } from "./postprocess";
+import { addedParts, chooseCycle, greenRimCount, isSideView, keyAndClean, keyPixelCount, removeInteriorKey, sourcePalette, type Rgba } from "./postprocess";
 
 function blank(w: number, h: number, fill: [number, number, number, number] = [0, 0, 0, 0]): Rgba {
   const data = new Uint8Array(w * h * 4);
@@ -17,6 +17,30 @@ function paint(frame: Rgba, x0: number, y0: number, x1: number, y1: number, colo
 }
 
 describe("i2v walk post-process", () => {
+  it("recolours an enclosed chroma blob and clears green that touches the outside", () => {
+    const frame = blank(20, 20);
+    paint(frame, 2, 2, 17, 17, [90, 92, 96]);
+    paint(frame, 8, 8, 11, 11, [40, 220, 50]);
+    paint(frame, 2, 2, 5, 2, [30, 200, 40]);
+    const cleaned = removeInteriorKey(frame);
+    expect(keyPixelCount(cleaned)).toBe(0);
+    const inside = (9 * 20 + 9) * 4;
+    expect(cleaned.data[inside + 3]).toBe(255);
+    expect(cleaned.data[inside + 1]).toBeLessThan(cleaned.data[inside] + 20);
+    expect(cleaned.data[(2 * 20 + 2) * 4 + 3]).toBe(0);
+  });
+
+  it("keeps a green that already belongs to the source sprite", () => {
+    const source = blank(10, 10);
+    paint(source, 1, 1, 8, 8, [40, 160, 50]);
+    const palette = sourcePalette(source);
+    const frame = blank(12, 12);
+    paint(frame, 2, 2, 9, 9, [40, 160, 50]);
+    const cleaned = removeInteriorKey(frame, palette);
+    expect(keyPixelCount(cleaned, palette)).toBe(0);
+    expect(cleaned.data[(5 * 12 + 5) * 4 + 1]).toBe(160);
+  });
+
   it("removes a green rim and leaves the body", () => {
     const frame = blank(12, 12);
     paint(frame, 2, 2, 8, 9, [40, 40, 80]);
