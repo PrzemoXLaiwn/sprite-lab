@@ -4,9 +4,15 @@ const nextConfig: NextConfig = {
   // Pin the project root: git worktrees next to the repo (with their own
   // lockfiles) otherwise make Turbopack pick the parent folder as the root.
   turbopack: { root: __dirname },
-  // ST Packs decodes clips with ffmpeg-static: keep the binary out of the bundle and trace it into those functions
+  // ffmpeg-static decodes clips (ST Packs and I2V walks). Keep the binary out of
+  // the bundle and trace it into every route that spawns it. /api/animate is the
+  // page itself; /api/animate/** covers nested handlers on the same function.
   serverExternalPackages: ["ffmpeg-static"],
-  outputFileTracingIncludes: { "/api/st-packs/**": ["./node_modules/ffmpeg-static/ffmpeg*"] },
+  outputFileTracingIncludes: {
+    "/api/st-packs/**": ["./node_modules/ffmpeg-static/ffmpeg*"],
+    "/api/animate": ["./node_modules/ffmpeg-static/ffmpeg*"],
+    "/api/animate/**": ["./node_modules/ffmpeg-static/ffmpeg*"],
+  },
   // ===========================================
   // IMAGE OPTIMIZATION
   // ===========================================
