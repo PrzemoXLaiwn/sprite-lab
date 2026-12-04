@@ -36,8 +36,11 @@ const UNRESOLVED_ON_THE_PAGE = [
 
 describe("legal pages", () => {
   it("uses a fixed last-updated date and hides unresolved placeholders", () => {
+    expect(PRIVACY_MARKDOWN).toContain("Last updated: 30 November 2026");
+    expect(TERMS_MARKDOWN).toContain("Last updated: 30 November 2026");
+    expect(COOKIES_MARKDOWN).toContain(`Last updated: ${LICENCE_CHANGE_DATE}`);
+    expect(REFUNDS_MARKDOWN).toContain(`Last updated: ${LICENCE_CHANGE_DATE}`);
     for (const page of PAGES) {
-      expect(page).toContain(`Last updated: ${LICENCE_CHANGE_DATE}`);
       expect(page).not.toContain("new Date(");
       for (const token of UNRESOLVED_ON_THE_PAGE) {
         expect(page, token).not.toContain(token);
@@ -50,10 +53,24 @@ describe("legal pages", () => {
     for (const page of PAGES) {
       const html = renderToStaticMarkup(createElement(LegalDocument, { markdown: page }));
       expect(html).toContain("Przemek Lawin");
-      expect(html).toContain("17 October 2026");
       expect(html).not.toContain("Draft for review");
       expect(html).not.toContain("[VERIFY]");
     }
+    expect(renderToStaticMarkup(createElement(LegalDocument, { markdown: PRIVACY_MARKDOWN }))).toContain("30 November 2026");
+    expect(renderToStaticMarkup(createElement(LegalDocument, { markdown: TERMS_MARKDOWN }))).toContain("17 October 2026");
+    expect(renderToStaticMarkup(createElement(LegalDocument, { markdown: COOKIES_MARKDOWN }))).toContain("17 October 2026");
+    expect(renderToStaticMarkup(createElement(LegalDocument, { markdown: REFUNDS_MARKDOWN }))).toContain("17 October 2026");
+  });
+
+  it("describes self-service account deletion and anonymised payment records", () => {
+    expect(PRIVACY_MARKDOWN).toContain("Settings → Delete account");
+    expect(PRIVACY_MARKDOWN).toContain("removes the account immediately");
+    expect(PRIVACY_MARKDOWN).toContain("anonymised payment");
+    expect(PRIVACY_MARKDOWN).toContain("cancelled immediately");
+    expect(TERMS_MARKDOWN).toContain("Settings → Delete account");
+    expect(TERMS_MARKDOWN).toContain("cancels an active subscription immediately");
+    expect(TERMS_MARKDOWN).not.toContain("this emails");
+    expect(TERMS_MARKDOWN).not.toContain("does not by itself cancel");
   });
 
   it("renders a link nested in bold, and bold nested in a link label", () => {

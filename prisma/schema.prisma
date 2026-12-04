@@ -243,7 +243,9 @@ model PendingGeneration {
 
 model CreditTransaction {
   id          String   @id @default(cuid())
-  userId      String   @map("user_id")
+  // Null after the account is deleted. The row stays so payment history can be
+  // kept for HMRC without a name or email attached. See account purge.
+  userId      String?  @map("user_id")
   amount      Int      // Positive for additions, negative for deductions
   type        String   // PURCHASE, GENERATION, REFUND, BONUS, ADMIN_GRANT, PAYMENT_FAILED
   description String?
@@ -256,7 +258,7 @@ model CreditTransaction {
   creditsReversed       Int     @default(0) @map("credits_reversed")     // credits clawed back by refunds/disputes
   createdAt   DateTime @default(now()) @map("created_at")
 
-  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user        User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([userId])
   @@index([createdAt])

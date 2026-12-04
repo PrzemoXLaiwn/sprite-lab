@@ -1,4 +1,4 @@
-import { GetObjectCommand, S3Client, PutObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
+import { GetObjectCommand, S3Client, PutObjectCommand, DeleteObjectCommand, ListObjectsV2Command, DeleteObjectsCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 /**
@@ -445,6 +445,112 @@ export async function putR2ObjectIfAbsent(
     const name = (error as { name?: string } | null)?.name;
     if (httpStatusOf(error) === 412 || name === "PreconditionFailed") return "exists";
     throw error;
+  }
+}
+
+/**
+ * A prefix we are willing to empty. It must be one account's folder.
+ * `generations/`, `users/` and `gen/` on their own are refused.
+ */
+export function isAccountScopedR2Prefix(prefix: string): boolean {
+  return /^(generations|users|gen)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/$/i.test(prefix);
+}
+
+/**
+ * A single object we are willing to delete. User folders, or an ST Pack
+ * file that is not the `st-packs/` root. Callers still have to prove an
+ * ST Pack key belongs to the account before they pass it in.
+ */
+export function isDeletableR2Key(key: string): boolean {
+  if (!key || key.includes("..") || key.startsWith("/") || key.endsWith("/")) return false;
+  if (/^(generations|users|gen)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/.+/i.test(key)) return true;
+  if (/^st-packs\/bases\/[A-Za-z0-9._-]{8,}$/.test(key)) return true;
+  if (/^st-packs\/[A-Za-z0-9_-]{8,}\/.+/.test(key)) return true;
+  return false;
+}
+
+function getR2BulkClient(): S3Client | null {
+  const accountId = process.env.R2_ACCOUNT_ID;
+  const accessKeyId = process.env.R2_ACCESS_KEY_ID;
+  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY;
+  if (!accountId || !accessKeyId || !secretAccessKey) return null;
+  return new S3Client({
+    region: "auto",
+    endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
+    credentials: { accessKeyId, secretAccessKey },
+    // Default checksums on bulk delete are rejected by R2.
+    requestChecksumCalculation: "WHEN_REQUIRED",
+    responseChecksumValidation: "WHEN_REQUIRED",
+  });
+}
+
+const R2_DELETE_PAGE = 1000;
+const R2_DELETE_CAP = 20_000;
+
+async function deleteKeyBatch(client: S3Client, bucket: string, keys: string[]): Promise<void> {
+  for (let i = 0; i < keys.length; i += R2_DELETE_PAGE) {
+    const chunk = keys.slice(i, i + R2_DELETE_PAGE);
+    const out = await client.send(new DeleteObjectsCommand({
+      Bucket: bucket,
+      Delete: { Objects: chunk.map((Key) => ({ Key })), Quiet: true },
+    }), { abortSignal: AbortSignal.timeout(30_000) });
+    if (out.Errors?.length) {
+      throw new Error("R2 refused to delete one or more objects");
+    }
+  }
+}
+
+/**
+ * Delete every object under one account folder. Refuses a prefix that is
+ * not scoped to a single user id. Missing objects are not an error.
+ */
+export async function deleteR2Prefix(prefix: string): Promise<{ deleted: number; error?: string }> {
+  if (!isAccountScopedR2Prefix(prefix)) return { deleted: 0, error: "Refusing an unsafe R2 prefix" };
+  const client = getR2BulkClient();
+  const bucketName = process.env.R2_BUCKET_NAME;
+  if (!client || !bucketName) return { deleted: 0, error: "R2 not configured" };
+
+  let deleted = 0;
+  let token: string | undefined;
+  try {
+    do {
+      const page = await client.send(new ListObjectsV2Command({
+        Bucket: bucketName,
+        Prefix: prefix,
+        ContinuationToken: token,
+        MaxKeys: R2_DELETE_PAGE,
+      }), { abortSignal: AbortSignal.timeout(30_000) });
+      const listed = (page.Contents ?? []).map((object) => object.Key).filter((key): key is string => !!key);
+      const keys = listed.filter((key) => key.startsWith(prefix) && isDeletableR2Key(key));
+      if (keys.length !== listed.length) return { deleted, error: "Refusing an object outside the account folder" };
+      if (keys.length) {
+        await deleteKeyBatch(client, bucketName, keys);
+        deleted += keys.length;
+      }
+      if (deleted > R2_DELETE_CAP) return { deleted, error: "Too many files to delete in one request" };
+      token = page.IsTruncated ? page.NextContinuationToken : undefined;
+    } while (token);
+    return { deleted };
+  } catch (error) {
+    return { deleted, error: error instanceof Error ? error.message : "R2 delete failed" };
+  }
+}
+
+/** Delete specific keys. Every key must pass isDeletableR2Key or nothing is deleted. */
+export async function deleteR2Keys(keys: string[]): Promise<{ deleted: number; error?: string }> {
+  const unique = [...new Set(keys.filter(Boolean))];
+  if (unique.length === 0) return { deleted: 0 };
+  if (unique.some((key) => !isDeletableR2Key(key))) {
+    return { deleted: 0, error: "Refusing an R2 key that is not scoped to one account" };
+  }
+  const client = getR2BulkClient();
+  const bucketName = process.env.R2_BUCKET_NAME;
+  if (!client || !bucketName) return { deleted: 0, error: "R2 not configured" };
+  try {
+    await deleteKeyBatch(client, bucketName, unique);
+    return { deleted: unique.length };
+  } catch (error) {
+    return { deleted: 0, error: error instanceof Error ? error.message : "R2 delete failed" };
   }
 }
 

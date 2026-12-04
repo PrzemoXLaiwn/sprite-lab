@@ -88,7 +88,8 @@ export async function GET(request: NextRequest) {
       });
       const purchaseMonth = new Map<string, string>();
       for (const p of purchases) {
-        if (!purchaseMonth.has(p.userId)) purchaseMonth.set(p.userId, monthKey(p.createdAt));
+        if (!p.userId || purchaseMonth.has(p.userId)) continue;
+        purchaseMonth.set(p.userId, monthKey(p.createdAt));
       }
 
       for (const user of users) {

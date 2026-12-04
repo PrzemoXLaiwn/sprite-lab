@@ -368,6 +368,15 @@ export async function rateLimitUserAction(
   return check(`user:${scope}`, 30, 3600, userId);
 }
 
+/**
+ * Account deletion. A person who mistypes the confirmation can try again;
+ * five attempts an hour is enough, and a loop cannot hammer Stripe or storage.
+ * Same fail-open rule as other non-paid actions when Redis is down.
+ */
+export async function rateLimitAccountDeletion(userId: string): Promise<RateLimitResult> {
+  return check("user:delete-account", 5, 3600, userId);
+}
+
 async function dbChargeLimit(userId: string, requests: number, windowSeconds: number): Promise<RateLimitResult> {
   try {
     const { prisma } = await import("@/lib/prisma");
