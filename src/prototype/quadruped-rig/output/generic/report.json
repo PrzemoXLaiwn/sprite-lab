@@ -1,0 +1,97 @@
+[
+  {
+    "id": "cat",
+    "classification": {
+      "kind": "quadruped",
+      "view": "side",
+      "facing": "right"
+    },
+    "notes": [
+      "quadruped side facing right",
+      "2 limb column(s) under the belly",
+      "limbs 8506,6890",
+      "head 12380px, tail 0px",
+      "no tail",
+      "only two columns visible; far limbs are not invented"
+    ],
+    "filled": 2230,
+    "clipped": 0,
+    "size": "512x512"
+  },
+  {
+    "id": "dog",
+    "classification": {
+      "kind": "quadruped",
+      "view": "side",
+      "facing": "right"
+    },
+    "notes": [
+      "quadruped side facing right",
+      "2 limb column(s) under the belly",
+      "limbs 2564,6350",
+      "head 1699px, tail 0px",
+      "no tail",
+      "only two columns visible; far limbs are not invented"
+    ],
+    "filled": 3088,
+    "clipped": 2751,
+    "size": "314x256"
+  },
+  {
+    "id": "witch",
+    "classification": {
+      "kind": "biped",
+      "view": "front",
+      "facing": "right"
+    },
+    "notes": [
+      "biped front facing right",
+      "2 limb column(s) under the belly",
+      "limbs 1144,1144",
+      "head 5356px, tail 0px",
+      "no tail",
+      "biped: the two lowest columns alternate, no far-limb copies"
+    ],
+    "filled": 712,
+    "clipped": 149,
+    "size": "256x256"
+  },
+  {
+    "id": "knight",
+    "classification": {
+      "kind": "biped",
+      "view": "front",
+      "facing": "right"
+    },
+    "notes": [
+      "biped front facing right",
+      "2 limb column(s) under the belly",
+      "limbs 2748,2748",
+      "head 4304px, tail 0px",
+      "no tail",
+      "biped: the two lowest columns alternate, no far-limb copies"
+    ],
+    "filled": 972,
+    "clipped": 203,
+    "size": "188x188"
+  },
+  {
+    "id": "fox",
+    "classification": {
+      "kind": "biped",
+      "view": "front",
+      "facing": "right"
+    },
+    "notes": [
+      "biped front facing right",
+      "4 limb column(s) under the belly",
+      "limbs 3569,3569,3569,3569",
+      "head 19494px, tail 0px",
+      "no tail",
+      "biped: the two lowest columns alternate, no far-limb copies"
+    ],
+    "filled": 1513,
+    "clipped": 340,
+    "size": "384x384"
+  }
+]
